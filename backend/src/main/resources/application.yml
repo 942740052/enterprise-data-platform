@@ -1,0 +1,18 @@
+spring:
+  application:
+    name: enterprise-data-platform
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER}
+          jwk-set-uri: ${OIDC_JWKS_URI}
+          audiences: data-platform-api
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never

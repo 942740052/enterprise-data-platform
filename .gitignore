@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+target/
+playwright-report/
+test-results/
+__pycache__/
+*.py[cod]
+*.log
+.idea/
+.vscode/
+.DS_Store

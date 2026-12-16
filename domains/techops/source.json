@@ -1,0 +1,31 @@
+{
+  "workspace": "techops",
+  "domain": "service_desk",
+  "connectorType": "s3_csv",
+  "timeZone": "Asia/Shanghai",
+  "ingestion": {
+    "initial": "partition_snapshot",
+    "incremental": "partition_replacement"
+  },
+  "datasets": [
+    {
+      "id": "tickets",
+      "primaryKey": [
+        "ticket_id"
+      ],
+      "fixture": "tickets.csv",
+      "columns": {
+        "ticket_id": "string",
+        "team_id": "string",
+        "created_at": "timestamp_with_offset",
+        "resolved_at": "nullable_timestamp_with_offset",
+        "status": "string"
+      }
+    }
+  ],
+  "serving": {
+    "dataset": "ticket_day",
+    "businessDate": "biz_date",
+    "rowScope": "team_id"
+  }
+}

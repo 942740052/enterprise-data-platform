@@ -1,0 +1,25 @@
+{
+  "name": "enterprise-data-platform-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build",
+    "test:smoke": "playwright test"
+  },
+  "dependencies": {
+    "keycloak-js": "26.2.5",
+    "vue": "3.5.47"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2",
+    "@types/node": "24.10.1",
+    "@vitejs/plugin-vue": "6.1.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vue-tsc": "3.4.2"
+  }
+}

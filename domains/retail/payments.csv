@@ -1,0 +1,6 @@
+payment_id,order_id,store_id,currency,status,event_at,amount_minor
+P1,A1,A,CNY,succeeded,2026-11-01T09:00:00+08:00,10000
+P2,A1,A,CNY,succeeded,2026-11-01T09:30:00+08:00,5000
+P4,A2,A,CNY,failed,2026-11-01T10:30:00+08:00,9000
+P5,B1,B,CNY,succeeded,2026-11-01T10:30:00+08:00,8000
+P3,A1,A,CNY,succeeded,2026-11-02T13:00:00+08:00,2000

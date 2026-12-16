@@ -1,0 +1,67 @@
+openapi: 3.1.0
+info:
+  title: 企业数据中台 API
+  version: 0.1.0
+paths:
+  /actuator/health:
+    get:
+      operationId: getHealth
+      responses:
+        "200":
+          description: 平台和元数据数据库可用
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { const: UP }
+        "503":
+          description: 平台不可用
+  /api/v1/session:
+    get:
+      operationId: getSession
+      security:
+        - bearerJwt: []
+      responses:
+        "200":
+          description: 当前登录账号
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [username]
+                properties:
+                  username: { type: string }
+        "401":
+          description: 需要有效的企业身份令牌
+  /api/v1/workspaces:
+    get:
+      operationId: listWorkspaces
+      security:
+        - bearerJwt: []
+      responses:
+        "200":
+          description: 当前账号显式加入的工作空间
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Workspace'
+        "401":
+          description: 需要有效的企业身份令牌
+components:
+  securitySchemes:
+    bearerJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Workspace:
+      type: object
+      required: [slug, name, description]
+      properties:
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }

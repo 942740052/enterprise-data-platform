@@ -1,0 +1,14 @@
+{
+  "retailA": {
+    "paidAmountMinor": 17000,
+    "refundAmountMinor": 3000,
+    "netAmountMinor": 14000,
+    "paidOrderCount": 1
+  },
+  "headquarters": {
+    "paidAmountMinor": 25000,
+    "refundAmountMinor": 3000,
+    "netAmountMinor": 22000,
+    "paidOrderCount": 2
+  }
+}

@@ -1,0 +1,2 @@
+refund_id,payment_id,currency,status,succeeded_at,delivered_at,amount_minor
+R1,P1,CNY,succeeded,2026-11-02T15:00:00+08:00,2026-11-03T08:30:00+08:00,3000

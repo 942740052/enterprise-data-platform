@@ -1,0 +1,49 @@
+{
+  "workspace": "retail",
+  "domain": "trade",
+  "connectorType": "postgresql",
+  "timeZone": "Asia/Shanghai",
+  "ingestion": {
+    "initial": "snapshot",
+    "incremental": "ordered_change_feed"
+  },
+  "datasets": [
+    {
+      "id": "payments",
+      "primaryKey": [
+        "payment_id"
+      ],
+      "fixture": "payments.csv",
+      "columns": {
+        "payment_id": "string",
+        "order_id": "string",
+        "store_id": "string",
+        "currency": "string",
+        "status": "string",
+        "event_at": "timestamp_with_offset",
+        "amount_minor": "integer"
+      }
+    },
+    {
+      "id": "refunds",
+      "primaryKey": [
+        "refund_id"
+      ],
+      "fixture": "refunds.csv",
+      "columns": {
+        "refund_id": "string",
+        "payment_id": "string",
+        "currency": "string",
+        "status": "string",
+        "succeeded_at": "timestamp_with_offset",
+        "delivered_at": "timestamp_with_offset",
+        "amount_minor": "integer"
+      }
+    }
+  ],
+  "serving": {
+    "dataset": "trade_day",
+    "businessDate": "biz_date",
+    "rowScope": "store_id"
+  }
+}

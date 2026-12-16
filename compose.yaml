@@ -1,0 +1,75 @@
+name: enterprise-data-platform
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: local_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-postgres-only}
+      POSTGRES_DB: postgres
+      PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD:-local-platform-only}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/01-create-databases.sql:/docker-entrypoint-initdb.d/01-create-databases.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d platform']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  objectstore:
+    image: chrislusf/seaweedfs:4.17
+    command: [mini, -dir=/data]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-local-object-store}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-local-object-store-only}
+    ports:
+      - "127.0.0.1:${S3_PORT:-8333}:8333"
+    volumes:
+      - object-data:/data
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.6.3
+    command: [start-dev, --import-realm]
+    environment:
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HOSTNAME: http://localhost:${APP_PORT:-5173}/auth
+      FRONTEND_ORIGIN: http://localhost:${APP_PORT:-5173}
+    volumes:
+      - ./infra/keycloak/platform-realm.json:/opt/keycloak/data/import/platform-realm.json:ro
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/platform
+      SPRING_DATASOURCE_USERNAME: platform_app
+      SPRING_DATASOURCE_PASSWORD: ${PLATFORM_DB_PASSWORD:-local-platform-only}
+      OIDC_ISSUER: http://localhost:${APP_PORT:-5173}/auth/realms/platform
+      OIDC_JWKS_URI: http://keycloak:8080/auth/realms/platform/protocol/openid-connect/certs
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, bash, -ec, 'exec 3<>/dev/tcp/localhost/8080; printf "GET /actuator/health HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; read -r status <&3; [[ "$$status" == *" 200 "* ]]']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    depends_on:
+      backend:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${APP_PORT:-5173}:80"
+
+volumes:
+  postgres-data:
+  object-data:

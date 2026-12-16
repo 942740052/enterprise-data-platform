@@ -1,0 +1,74 @@
+{
+  "realm": "platform",
+  "enabled": true,
+  "displayName": "数据中台",
+  "registrationAllowed": false,
+  "sslRequired": "none",
+  "clients": [
+    {
+      "clientId": "platform-web",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "rootUrl": "${FRONTEND_ORIGIN}",
+      "redirectUris": [
+        "/*"
+      ],
+      "webOrigins": [
+        "+",
+        "${FRONTEND_ORIGIN}"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "Platform API audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "data-platform-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "6fc7d753-4b71-41ce-bf47-a9eb969c109d",
+      "username": "demo-owner",
+      "firstName": "Demo",
+      "lastName": "Owner",
+      "email": "owner@example.test",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "LocalOwner!2026",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "58875eec-23e9-4f22-b94c-c4b01c955e0a",
+      "username": "demo-retail",
+      "firstName": "Demo",
+      "lastName": "Retail",
+      "email": "retail@example.test",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "LocalRetail!2026",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

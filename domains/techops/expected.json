@@ -1,0 +1,12 @@
+{
+  "teamX": {
+    "created": 3,
+    "resolved": 2,
+    "avgResolutionMinutes": 825
+  },
+  "allTeams": {
+    "created": 4,
+    "resolved": 3,
+    "avgResolutionMinutes": 560
+  }
+}
