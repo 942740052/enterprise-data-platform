@@ -17,7 +17,7 @@ for (const account of [
     await page.goto('/')
     await page.getByRole('button', { name: '登录数据中台' }).click()
     await page.getByLabel(/username/i).fill(account.username)
-    await page.getByLabel(/password/i).fill(account.password)
+    await page.getByLabel('Password', { exact: true }).fill(account.password)
     await page.getByRole('button', { name: 'Sign In' }).click()
 
     const workspaces = page.getByRole('list', { name: '已授权工作空间' })
