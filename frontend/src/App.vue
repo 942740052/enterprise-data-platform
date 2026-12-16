@@ -72,28 +72,47 @@ function refreshPage() {
 <template>
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand"><span class="mark" aria-hidden="true"></span>数据中台</div>
+      <a class="brand" href="/" @click.prevent="selectedWorkspace = null">
+        <span class="brand-symbol" aria-hidden="true"></span>
+        <span>数据中台</span>
+      </a>
       <nav aria-label="主导航">
-        <a href="/" aria-current="page">工作空间</a>
+        <a class="nav-item" href="/" :aria-current="selectedWorkspace ? undefined : 'page'" @click.prevent="selectedWorkspace = null">
+          <span class="grid-symbol" aria-hidden="true"></span>工作空间
+        </a>
+        <a class="nav-item documentation" href="https://github.com/942740052/enterprise-data-platform/blob/main/docs/05-系统联动指南.md"
+          target="_blank" rel="noopener noreferrer">
+          联动指南<span aria-hidden="true">↗</span>
+        </a>
       </nav>
     </aside>
     <div class="body">
       <header class="topbar">
-        <span>平台控制台</span>
+        <nav class="breadcrumb" aria-label="当前位置">
+          <a v-if="selectedWorkspace" href="/" @click.prevent="selectedWorkspace = null">工作空间</a>
+          <span v-else>平台控制台</span>
+          <template v-if="selectedWorkspace">
+            <span aria-hidden="true">/</span>
+            <span aria-current="page">{{ selectedWorkspace.name }}</span>
+          </template>
+        </nav>
         <div v-if="state === 'ready'" class="session">
-          <span>{{ username }}</span>
+          <span class="account"><span class="account-mark" aria-hidden="true">{{ username.slice(0, 1).toUpperCase() }}</span>{{ username }}</span>
           <button class="secondary" @click="beginSession('logout')">退出登录</button>
         </div>
       </header>
       <main>
         <div v-if="selectedWorkspace" class="workspace-heading">
-          <h1>{{ selectedWorkspace.name }}</h1>
+          <div>
+            <h1>{{ selectedWorkspace.name }}</h1>
+            <p class="intro">{{ selectedWorkspace.description }}</p>
+          </div>
           <button class="secondary" @click="selectedWorkspace = null">返回工作空间</button>
         </div>
-        <template v-else>
+        <div v-else class="workspace-hero">
           <h1>工作空间</h1>
-          <p class="intro">查看当前账号可访问的企业数据工作空间。</p>
-        </template>
+          <p class="intro">选择业务域，查看已授权的指标与发布数据。</p>
+        </div>
 
         <p v-if="state === 'loading'" class="notice" role="status">正在连接账户服务…</p>
         <section v-else-if="state === 'signed-out'" class="notice">
@@ -111,11 +130,13 @@ function refreshPage() {
           :workspace-id="selectedWorkspace.slug" :request="request" />
         <ul v-else class="workspace-grid" aria-label="已授权工作空间">
           <li v-for="workspace in workspaces" :key="workspace.slug" class="workspace">
-            <span class="workspace-mark" aria-hidden="true"></span>
+            <div class="workspace-top">
+              <span class="workspace-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+              <code>{{ workspace.slug }}</code>
+            </div>
             <h2>{{ workspace.name }}</h2>
             <p>{{ workspace.description }}</p>
-            <code>{{ workspace.slug }}</code>
-            <button class="secondary workspace-action" @click="selectedWorkspace = workspace">查看指标</button>
+            <button class="workspace-action" @click="selectedWorkspace = workspace">查看指标<span aria-hidden="true">→</span></button>
           </li>
         </ul>
       </main>

@@ -2,6 +2,10 @@
   "realm": "platform",
   "enabled": true,
   "displayName": "数据中台",
+  "loginTheme": "platform",
+  "internationalizationEnabled": true,
+  "supportedLocales": ["zh-CN", "en"],
+  "defaultLocale": "zh-CN",
   "registrationAllowed": false,
   "sslRequired": "none",
   "clients": [

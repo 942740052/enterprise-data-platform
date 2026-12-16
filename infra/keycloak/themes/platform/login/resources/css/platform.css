@@ -1,0 +1,53 @@
+body, .pf-v5-c-login {
+  color: #192d2a;
+  font-family: "Inter", "Aptos", "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+
+body, body .pf-v5-c-login {
+  background:
+    radial-gradient(ellipse at 76% 18%, #2c675839 0%, transparent 45%),
+    linear-gradient(145deg, #102925, #183e35 60%, #122f2a) fixed;
+}
+
+.pf-v5-c-login__header {
+  color: #eaf6f0;
+}
+
+#kc-header-wrapper {
+  color: #eaf6f0;
+  font-size: clamp(21px, 5vw, 28px);
+  font-weight: 700;
+  letter-spacing: 0.075em;
+}
+
+.pf-v5-c-login__main {
+  overflow: hidden;
+  border: 1px solid #cde5db;
+  border-radius: 16px;
+  box-shadow: 0 16px 56px #0a201d66;
+}
+
+.pf-v5-c-login__main-header { border-top-color: #79c9b2; }
+
+.pf-v5-c-login__main .pf-v5-c-title {
+  color: #203c34;
+}
+
+.pf-v5-c-login__main .pf-v5-c-form-control {
+  --pf-v5-c-form-control--after--BorderBottomColor: #8fb2a7;
+  --pf-v5-c-form-control--focus--after--BorderBottomColor: #087567;
+  --pf-v5-c-form-control--hover--after--BorderBottomColor: #087567;
+}
+
+.pf-v5-c-login__main .pf-v5-c-button.pf-m-primary {
+  border-radius: 7px;
+  background-color: #087567;
+}
+
+.pf-v5-c-login__main .pf-v5-c-button.pf-m-primary:hover {
+  background-color: #055c51;
+}
+
+@media (max-width: 550px) {
+  .pf-v5-c-login__main { border-radius: 11px; }
+}

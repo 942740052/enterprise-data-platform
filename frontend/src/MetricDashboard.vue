@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+
+const MetricTrend = defineAsyncComponent(() => import('./MetricTrend.vue'))
 
 interface Metric {
   id: string
@@ -38,7 +40,19 @@ const scope = ref('')
 const loading = ref(true)
 const error = ref('')
 const result = ref<Result | null>(null)
+const trendMetricId = ref('')
+const applied = ref('')
 const dataset = computed(() => datasets.value.find((candidate) => candidate.id === datasetId.value))
+const filterSignature = computed(() => JSON.stringify([from.value, to.value, scope.value]))
+const trendMetric = computed(() => dataset.value?.metrics.find((metric) => metric.id === trendMetricId.value))
+const trendPoints = computed(() => {
+  if (!result.value || !trendMetric.value) return []
+  const metricId = trendMetric.value.id
+  return [
+    ...result.value.rows.map((row) => ({ date: row.bizDate, value: Number(row.values[metricId]) })),
+    ...result.value.coverage.missingDates.map((date) => ({ date, value: null })),
+  ].sort((a, b) => a.date.localeCompare(b.date))
+})
 const localTime = new Intl.DateTimeFormat('zh-CN', {
   dateStyle: 'medium',
   timeStyle: 'short',
@@ -63,6 +77,7 @@ onMounted(async () => {
 
 async function selectDataset() {
   scope.value = ''
+  trendMetricId.value = dataset.value?.metrics[0]?.id ?? ''
   from.value = dataset.value?.defaultRange?.from ?? ''
   to.value = dataset.value?.defaultRange?.to ?? ''
   result.value = null
@@ -76,6 +91,7 @@ async function query() {
   loading.value = true
   error.value = ''
   result.value = null
+  applied.value = filterSignature.value
   try {
     result.value = await props.request<Result>('/api/v1/metrics/query', {
       method: 'POST',
@@ -111,11 +127,12 @@ function display(metric: Metric, value?: string | number) {
     <template v-if="dataset">
       <div class="board-heading">
         <h2>{{ dataset.name }}</h2>
-        <p v-if="result?.dataAsOf" class="release">
-          数据截至 {{ localTime.format(new Date(result.dataAsOf)) }} · 版本 {{ result.releaseId }}
-        </p>
+        <div v-if="result?.dataAsOf" class="release">
+          <span>数据截至 {{ localTime.format(new Date(result.dataAsOf)) }}</span>
+          <code>版本 {{ result.releaseId }}</code>
+        </div>
       </div>
-      <form class="metric-filters" @submit.prevent="query">
+      <form class="metric-filters panel" @submit.prevent="query">
         <label v-if="datasets.length > 1">
           数据集
           <select v-model="datasetId" :disabled="loading" @change="selectDataset">
@@ -132,6 +149,9 @@ function display(metric: Metric, value?: string | number) {
           </select>
         </label>
         <button class="primary" type="submit" :disabled="loading">查询</button>
+        <p v-if="result && filterSignature !== applied" class="filter-pending" role="status">
+          筛选已修改，查询后更新结果。
+        </p>
       </form>
 
       <p v-if="loading" class="notice" role="status">正在查询指标…</p>
@@ -143,12 +163,24 @@ function display(metric: Metric, value?: string | number) {
           所选范围有 {{ result.coverage.missingDates.length }} 天尚无已发布数据。区间合计暂不可用。
         </p>
         <dl class="metric-summary" aria-label="区间合计">
-          <div v-for="metric in dataset.metrics" :key="metric.id">
+          <div v-for="metric in dataset.metrics" :key="metric.id" class="panel">
             <dt>{{ metric.name }}</dt>
-            <dd>{{ display(metric, result.totals?.[metric.id]) }}</dd>
+            <dd :class="{ negative: Number(result.totals?.[metric.id]) < 0 }">{{ display(metric, result.totals?.[metric.id]) }}</dd>
           </div>
         </dl>
-        <div v-if="result.rows.length" class="metric-table">
+        <section v-if="result.rows.length && trendMetric" class="panel trend-panel" aria-labelledby="trend-title">
+          <div class="panel-heading">
+            <h3 id="trend-title">按日趋势</h3>
+            <label class="chart-metric">
+              图表指标
+              <select v-model="trendMetricId">
+                <option v-for="metric in dataset.metrics" :key="metric.id" :value="metric.id">{{ metric.name }}</option>
+              </select>
+            </label>
+          </div>
+          <MetricTrend :name="trendMetric.name" :unit="trendMetric.unit" :points="trendPoints" />
+        </section>
+        <div v-if="result.rows.length" class="panel metric-table" tabindex="0" aria-label="按日明细表">
           <table>
             <caption>按日明细</caption>
             <thead>
@@ -157,7 +189,7 @@ function display(metric: Metric, value?: string | number) {
             <tbody>
               <tr v-for="row in result.rows" :key="row.bizDate">
                 <th scope="row">{{ row.bizDate }}</th>
-                <td v-for="metric in dataset.metrics" :key="metric.id">{{ display(metric, row.values[metric.id]) }}</td>
+                <td v-for="metric in dataset.metrics" :key="metric.id" :class="{ negative: Number(row.values[metric.id]) < 0 }">{{ display(metric, row.values[metric.id]) }}</td>
               </tr>
             </tbody>
           </table>

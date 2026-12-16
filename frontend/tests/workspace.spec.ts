@@ -17,9 +17,9 @@ for (const account of [
   test(`${account.username} sees only assigned workspaces and stores`, async ({ page }) => {
     await page.goto('/')
     await page.getByRole('button', { name: '登录数据中台' }).click()
-    await page.getByLabel(/username/i).fill(account.username)
-    await page.getByLabel('Password', { exact: true }).fill(account.password)
-    await page.getByRole('button', { name: 'Sign In' }).click()
+    await page.getByLabel(/username|用户名/i).fill(account.username)
+    await page.locator('input[name="password"]').fill(account.password)
+    await page.getByRole('button', { name: /^(sign in|登录|登錄)$/i }).click()
 
     const workspaces = page.getByRole('list', { name: '已授权工作空间' })
     await expect(workspaces.getByRole('heading')).toHaveText(account.spaces)
@@ -32,6 +32,9 @@ for (const account of [
     await expect(totals.locator('dd')).toHaveText([
       account.paid, '¥30.00', account.spaces.length === 2 ? '¥220.00' : '¥140.00', account.orderCount,
     ])
+    await expect(page.getByRole('img', { name: /实付额的按日趋势/ })).toBeVisible()
+    await page.getByLabel('图表指标').selectOption('net_receipts@1')
+    await expect(page.getByRole('img', { name: /净收款的按日趋势/ })).toBeVisible()
     const storeFilter = page.getByRole('combobox', { name: '门店', exact: true })
     if (account.username === 'demo-owner') {
       await storeFilter.selectOption('A')
@@ -47,6 +50,9 @@ for (const account of [
       expect(forbidden.status()).toBe(403)
     }
     await expect(page.getByRole('row', { name: /2026-11-02/ })).toContainText('¥-10.00')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+    await expect(page.getByRole('table', { name: '按日明细' })).toBeVisible()
 
     const incomplete = await page.request.post('/api/v1/metrics/query', {
       headers: { authorization: authenticatedQuery.headers().authorization },
