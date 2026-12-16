@@ -30,6 +30,10 @@ jobs:
           curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors \
             --aws-sigv4 'aws:amz:us-east-1:s3' --user 'local-object-store:local-object-store-only' \
             http://localhost:8333/ | grep '<ListAllMyBucketsResult'
+      - name: Publish retail snapshot
+        run: docker compose run --build --rm pipeline
+      - name: Verify snapshot replay, quality and correction
+        run: python3 tests/verify_snapshot_pipeline.py
       - name: Verify login and workspace isolation
         working-directory: frontend
         run: |
@@ -38,7 +42,7 @@ jobs:
           npm run test:smoke
       - name: Collect failure logs
         if: failure()
-        run: docker compose logs --no-color --tail 120
+        run: docker compose --profile pipeline logs --no-color --tail 120
       - name: Stop platform
         if: always()
-        run: docker compose down
+        run: docker compose --profile pipeline down

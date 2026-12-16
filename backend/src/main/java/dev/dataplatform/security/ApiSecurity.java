@@ -17,7 +17,9 @@ public class ApiSecurity {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/session", "/api/v1/workspaces").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/session", "/api/v1/workspaces",
+                                "/api/v1/metric-datasets").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/metrics/query").authenticated()
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
                 .build();

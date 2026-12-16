@@ -1,0 +1,8 @@
+version: 2
+
+sources:
+  - name: retail_ods
+    schema: retail_ods_trade
+    tables:
+      - name: payments
+      - name: refunds

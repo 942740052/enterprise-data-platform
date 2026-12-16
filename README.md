@@ -8,18 +8,19 @@
 
 ```powershell
 docker compose up --build --detach --wait --wait-timeout 180
+docker compose run --build --rm pipeline
 ```
 
-打开 [工作台](http://localhost:5173)，用任一合成账号登录。工作台和对象存储只绑定本机回环地址。这套环境用于本地开发与验收。
+打开 [工作台](http://localhost:5173)，用任一合成账号登录，在「零售经营」选择「查看指标」。第二条命令从独立的 PostgreSQL 演示源读取数据，运行 dbt 校验和建模，然后发布看板版本。工作台和对象存储只绑定本机回环地址。这套环境用于本地开发与验收。
 
 | 账号 | 本地演示密码 | 可见空间 |
 | --- | --- | --- |
-| `demo-owner` | `LocalOwner!2026` | 零售经营、技术运营 |
-| `demo-retail` | `LocalRetail!2026` | 零售经营 |
+| `demo-owner` | `LocalOwner!2026` | 零售经营的 A/B 门店，技术运营 |
+| `demo-retail` | `LocalRetail!2026` | 零售经营的 A 门店 |
 
-首次登录前等待 Keycloak 完成初始化。可在 [健康检查](http://localhost:5173/actuator/health) 验证应用与元数据数据库，在 [OIDC 配置](http://localhost:5173/auth/realms/platform/.well-known/openid-configuration) 验证登录服务。自定义端口和本地容器参数可以从 `.env.example` 复制到 `.env` 后调整。停止环境用 `docker compose down`，本地数据卷会保留。
+可在 [健康检查](http://localhost:5173/actuator/health) 验证应用与数据库，在 [OIDC 配置](http://localhost:5173/auth/realms/platform/.well-known/openid-configuration) 验证登录服务。自定义端口和本地容器参数可以从 `.env.example` 复制到 `.env` 后调整。停止环境用 `docker compose --profile pipeline down`，本地数据卷会保留。
 
-工作台当前读取真实的工作空间成员关系。两个业务域的合成数据与预期值位于 `domains/`。查看 [首版 API 合同](contracts/openapi.yaml)。
+默认查询 2026 年 11 月 1–2 日。两个演示账号分别可核对实付 250.00 元和 170.00 元，退款均为 30.00 元。重复运行快照时，相同内容复用原发布版本。两个业务域的合成数据与预期值位于 `domains/`。查看 [当前 API 合同](contracts/openapi.yaml) 和 [验收明细](docs/04-双业务域验收样例.md)。
 
 ## 项目入口
 
@@ -34,4 +35,4 @@ docker compose up --build --detach --wait --wait-timeout 180
 
 先通过 PostgreSQL 接通一个零售主题，从源数据到已发布指标打通一条链路。随后通过 S3 CSV 注册 IT 工单主题，复用已有目录、质量、权限、发布和查询。IT 工单的交付应只增加域配置、模型、指标定义和测试样例。平台改动进入通用组件工单，并通过两域回归验证。
 
-首期采用小时批处理，目标是企业内部试点。工期、容量和服务目标均需实测。当前版本提供工程底座、登录和工作空间读取，以及可复算的双域样例。下一阶段将用零售合成数据验证从 PostgreSQL 接入、dbt 建模到首个已发布指标的链路。
+当前版本交付本地 PostgreSQL 一致性快照、零售模型、版本化发布和指标看板。后续按实施工单加入持久化批次清单、增量接入、定时编排和 S3 工单链路。小时批处理的服务目标以企业内部试点数据验证为准。

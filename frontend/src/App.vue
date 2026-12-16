@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import Keycloak from 'keycloak-js'
 import { onMounted, ref } from 'vue'
+import MetricDashboard from './MetricDashboard.vue'
 
 interface Workspace {
   slug: string
@@ -16,11 +17,16 @@ const identity = new Keycloak({
 const state = ref<'loading' | 'signed-out' | 'ready' | 'failed'>('loading')
 const username = ref('')
 const workspaces = ref<Workspace[]>([])
+const selectedWorkspace = ref<Workspace | null>(null)
 const home = new URL('/', window.location.origin).href
 
-async function get<T>(path: string): Promise<T> {
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  await identity.updateToken(30)
+  const headers = new Headers(init?.headers)
+  headers.set('Authorization', `Bearer ${identity.token}`)
   const response = await fetch(path, {
-    headers: { Authorization: `Bearer ${identity.token}` },
+    ...init,
+    headers,
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   return response.json() as Promise<T>
@@ -37,10 +43,9 @@ onMounted(async () => {
       state.value = 'signed-out'
       return
     }
-    await identity.updateToken(30)
     const [session, visibleWorkspaces] = await Promise.all([
-      get<{ username: string }>('/api/v1/session'),
-      get<Workspace[]>('/api/v1/workspaces'),
+      request<{ username: string }>('/api/v1/session'),
+      request<Workspace[]>('/api/v1/workspaces'),
     ])
     username.value = session.username
     workspaces.value = visibleWorkspaces
@@ -81,8 +86,14 @@ function refreshPage() {
         </div>
       </header>
       <main>
-        <h1>工作空间</h1>
-        <p class="intro">查看当前账号可访问的企业数据工作空间。</p>
+        <div v-if="selectedWorkspace" class="workspace-heading">
+          <h1>{{ selectedWorkspace.name }}</h1>
+          <button class="secondary" @click="selectedWorkspace = null">返回工作空间</button>
+        </div>
+        <template v-else>
+          <h1>工作空间</h1>
+          <p class="intro">查看当前账号可访问的企业数据工作空间。</p>
+        </template>
 
         <p v-if="state === 'loading'" class="notice" role="status">正在连接账户服务…</p>
         <section v-else-if="state === 'signed-out'" class="notice">
@@ -96,12 +107,15 @@ function refreshPage() {
         <p v-else-if="workspaces.length === 0" class="notice" role="status">
           当前账号还没有工作空间权限，请联系空间管理员。
         </p>
+        <MetricDashboard v-else-if="selectedWorkspace" :key="selectedWorkspace.slug"
+          :workspace-id="selectedWorkspace.slug" :request="request" />
         <ul v-else class="workspace-grid" aria-label="已授权工作空间">
           <li v-for="workspace in workspaces" :key="workspace.slug" class="workspace">
             <span class="workspace-mark" aria-hidden="true"></span>
             <h2>{{ workspace.name }}</h2>
             <p>{{ workspace.description }}</p>
             <code>{{ workspace.slug }}</code>
+            <button class="secondary workspace-action" @click="selectedWorkspace = workspace">查看指标</button>
           </li>
         </ul>
       </main>

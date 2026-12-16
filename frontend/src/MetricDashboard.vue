@@ -1,0 +1,168 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+
+interface Metric {
+  id: string
+  name: string
+  unit: string
+}
+
+interface Dataset {
+  id: string
+  name: string
+  scopeDimension: string
+  scopeLabel: string
+  scopes: string[]
+  metrics: Metric[]
+  defaultRange: { from: string; to: string } | null
+}
+
+interface Result {
+  releaseId: number | null
+  dataAsOf: string | null
+  coverage: { status: 'READY' | 'NOT_READY'; missingDates: string[] }
+  totals: Record<string, string | number> | null
+  rows: { bizDate: string; values: Record<string, string | number> }[]
+}
+
+const props = defineProps<{
+  workspaceId: string
+  request: <T>(path: string, init?: RequestInit) => Promise<T>
+}>()
+
+const datasets = ref<Dataset[]>([])
+const datasetId = ref('')
+const from = ref('')
+const to = ref('')
+const scope = ref('')
+const loading = ref(true)
+const error = ref('')
+const result = ref<Result | null>(null)
+const dataset = computed(() => datasets.value.find((candidate) => candidate.id === datasetId.value))
+const localTime = new Intl.DateTimeFormat('zh-CN', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'Asia/Shanghai',
+})
+
+onMounted(async () => {
+  try {
+    datasets.value = await props.request<Dataset[]>(
+      `/api/v1/metric-datasets?workspaceId=${encodeURIComponent(props.workspaceId)}`,
+    )
+  } catch {
+    error.value = '暂时无法加载指标目录。'
+  } finally {
+    loading.value = false
+  }
+  if (datasets.value.length > 0) {
+    datasetId.value = datasets.value[0].id
+    await selectDataset()
+  }
+})
+
+async function selectDataset() {
+  scope.value = ''
+  from.value = dataset.value?.defaultRange?.from ?? ''
+  to.value = dataset.value?.defaultRange?.to ?? ''
+  result.value = null
+  error.value = ''
+  if (from.value && to.value) await query()
+}
+
+async function query() {
+  const current = dataset.value
+  if (!current || !from.value || !to.value) return
+  loading.value = true
+  error.value = ''
+  result.value = null
+  try {
+    result.value = await props.request<Result>('/api/v1/metrics/query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        workspaceId: props.workspaceId,
+        datasetId: current.id,
+        metrics: current.metrics.map((metric) => metric.id),
+        dateRange: { from: from.value, to: to.value },
+        groupBy: ['biz_date'],
+        filters: scope.value ? { [current.scopeDimension]: [scope.value] } : {},
+      }),
+    })
+  } catch {
+    error.value = '查询失败，请确认日期范围为 1 至 90 天后重试。'
+  } finally {
+    loading.value = false
+  }
+}
+
+function display(metric: Metric, value?: string | number) {
+  if (value === undefined) return '—'
+  return metric.unit === 'CNY' ? `¥${value}` : String(value)
+}
+</script>
+
+<template>
+  <section class="metric-board" aria-label="经营看板">
+    <p v-if="loading && !dataset" class="notice" role="status">正在加载指标目录…</p>
+    <p v-if="error" class="notice" role="alert">{{ error }}</p>
+    <p v-if="!loading && !error && !dataset" class="notice">这个工作空间尚无可查询的指标数据集。</p>
+
+    <template v-if="dataset">
+      <div class="board-heading">
+        <h2>{{ dataset.name }}</h2>
+        <p v-if="result?.dataAsOf" class="release">
+          数据截至 {{ localTime.format(new Date(result.dataAsOf)) }} · 版本 {{ result.releaseId }}
+        </p>
+      </div>
+      <form class="metric-filters" @submit.prevent="query">
+        <label v-if="datasets.length > 1">
+          数据集
+          <select v-model="datasetId" :disabled="loading" @change="selectDataset">
+            <option v-for="entry in datasets" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
+          </select>
+        </label>
+        <label>开始日期 <input v-model="from" type="date" :max="to || undefined" required :disabled="loading"></label>
+        <label>结束日期 <input v-model="to" type="date" :min="from || undefined" required :disabled="loading"></label>
+        <label>
+          {{ dataset.scopeLabel }}
+          <select v-model="scope" :disabled="loading">
+            <option value="">全部授权{{ dataset.scopeLabel }}</option>
+            <option v-for="key in dataset.scopes" :key="key" :value="key">{{ dataset.scopeLabel }} {{ key }}</option>
+          </select>
+        </label>
+        <button class="primary" type="submit" :disabled="loading">查询</button>
+      </form>
+
+      <p v-if="loading" class="notice" role="status">正在查询指标…</p>
+      <p v-else-if="!dataset.defaultRange && !result && !error" class="notice">
+        当前数据集尚未发布。
+      </p>
+      <template v-if="result">
+        <p v-if="result.coverage.status === 'NOT_READY'" class="notice coverage" role="status">
+          所选范围有 {{ result.coverage.missingDates.length }} 天尚无已发布数据。区间合计暂不可用。
+        </p>
+        <dl class="metric-summary" aria-label="区间合计">
+          <div v-for="metric in dataset.metrics" :key="metric.id">
+            <dt>{{ metric.name }}</dt>
+            <dd>{{ display(metric, result.totals?.[metric.id]) }}</dd>
+          </div>
+        </dl>
+        <div v-if="result.rows.length" class="metric-table">
+          <table>
+            <caption>按日明细</caption>
+            <thead>
+              <tr><th scope="col">业务日期</th><th v-for="metric in dataset.metrics" :key="metric.id" scope="col">{{ metric.name }}</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in result.rows" :key="row.bizDate">
+                <th scope="row">{{ row.bizDate }}</th>
+                <td v-for="metric in dataset.metrics" :key="metric.id">{{ display(metric, row.values[metric.id]) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </template>
+  </section>
+</template>

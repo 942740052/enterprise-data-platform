@@ -31,6 +31,29 @@ h2 { font-size: 19px; margin: 0 0 8px; }
 .primary, .secondary { padding: 7px 12px; border-radius: 7px; }
 .primary { color: #fff; background: #5330c4; border: 1px solid #5330c4; }
 .secondary { background: #fff; border: 1px solid #c9d2e1; color: #22334f; }
+.workspace-action { display: block; margin-top: 18px; }
+.workspace-heading, .board-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+.workspace-heading { margin-bottom: 24px; }
+.board-heading { margin-bottom: 12px; }
+.board-heading h2, .release { margin: 0; }
+.release { color: #4a5a72; font-size: 13px; }
+.metric-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; padding: 16px; border: 1px solid #dfe5ef; border-radius: 12px; background: #fff; margin-bottom: 16px; }
+.metric-filters label { display: grid; gap: 4px; color: #4a5a72; font-size: 13px; }
+.metric-filters input, .metric-filters select { min-height: 38px; padding: 6px 8px; color: #162338; background: #fff; border: 1px solid #c9d2e1; border-radius: 7px; font: inherit; }
+button:disabled { cursor: wait; opacity: 0.65; }
+.metric-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 16px 0; }
+.metric-summary > div { min-width: 0; padding: 18px; background: #fff; border: 1px solid #dfe5ef; border-radius: 12px; }
+.metric-summary dt { color: #4a5a72; font-size: 13px; }
+.metric-summary dd { margin: 6px 0 0; font-size: clamp(19px, 3vw, 26px); font-weight: 650; overflow-wrap: anywhere; }
+.metric-summary dd, .metric-table { font-variant-numeric: tabular-nums; }
+.metric-table { overflow-x: auto; border-radius: 12px; border: 1px solid #dfe5ef; background: #fff; }
+.metric-table table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+.metric-table caption { padding: 15px 16px 10px; text-align: left; font-weight: 650; }
+.metric-table th, .metric-table td { padding: 11px 16px; text-align: right; border-bottom: 1px solid #e8edf4; }
+.metric-table th:first-child { text-align: left; }
+.metric-table thead { background: #f4f6fa; color: #4a5a72; font-size: 13px; }
+.metric-table tbody th { font-weight: 500; }
+.metric-table tr:last-child td, .metric-table tbody tr:last-child th { border-bottom: 0; }
 
 @media (max-width: 680px) {
   .shell { grid-template-columns: 100%; }

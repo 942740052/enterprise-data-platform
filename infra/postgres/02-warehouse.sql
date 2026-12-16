@@ -1,0 +1,77 @@
+\getenv writer_password WAREHOUSE_WRITER_PASSWORD
+\getenv reader_password WAREHOUSE_READER_PASSWORD
+
+SELECT 'CREATE ROLE warehouse_writer LOGIN' WHERE NOT EXISTS (
+    SELECT FROM pg_roles WHERE rolname = 'warehouse_writer'
+) \gexec
+SELECT 'CREATE ROLE warehouse_reader LOGIN' WHERE NOT EXISTS (
+    SELECT FROM pg_roles WHERE rolname = 'warehouse_reader'
+) \gexec
+ALTER ROLE warehouse_writer PASSWORD :'writer_password';
+ALTER ROLE warehouse_reader PASSWORD :'reader_password';
+GRANT CONNECT, CREATE ON DATABASE warehouse TO warehouse_writer;
+GRANT CONNECT ON DATABASE warehouse TO warehouse_reader;
+
+SET ROLE warehouse_writer;
+
+CREATE SCHEMA IF NOT EXISTS retail_ods_trade;
+CREATE SCHEMA IF NOT EXISTS metrics_pub;
+
+CREATE TABLE IF NOT EXISTS retail_ods_trade.payments (
+    payment_id text PRIMARY KEY,
+    order_id text NOT NULL,
+    store_id text NOT NULL,
+    currency text NOT NULL,
+    status text NOT NULL,
+    event_at timestamptz NOT NULL,
+    amount_minor bigint NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS retail_ods_trade.refunds (
+    refund_id text PRIMARY KEY,
+    payment_id text NOT NULL,
+    currency text NOT NULL,
+    status text NOT NULL,
+    succeeded_at timestamptz NOT NULL,
+    delivered_at timestamptz NOT NULL,
+    amount_minor bigint NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS metrics_pub.release (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    workspace_slug text NOT NULL,
+    dataset_slug text NOT NULL,
+    digest text NOT NULL,
+    covered_from date NOT NULL,
+    covered_to date NOT NULL CHECK (covered_to >= covered_from),
+    data_as_of timestamptz NOT NULL,
+    UNIQUE (workspace_slug, dataset_slug, digest),
+    UNIQUE (workspace_slug, dataset_slug, id)
+);
+
+CREATE TABLE IF NOT EXISTS metrics_pub.active_release (
+    workspace_slug text NOT NULL,
+    dataset_slug text NOT NULL,
+    release_id bigint NOT NULL,
+    PRIMARY KEY (workspace_slug, dataset_slug),
+    FOREIGN KEY (workspace_slug, dataset_slug, release_id)
+        REFERENCES metrics_pub.release (workspace_slug, dataset_slug, id)
+);
+
+CREATE TABLE IF NOT EXISTS metrics_pub.metric_event (
+    release_id bigint NOT NULL REFERENCES metrics_pub.release (id),
+    metric_key text NOT NULL,
+    event_key text NOT NULL,
+    biz_date date NOT NULL,
+    scope_key text NOT NULL,
+    amount_minor bigint,
+    entity_key text,
+    CHECK ((amount_minor IS NULL) <> (entity_key IS NULL)),
+    PRIMARY KEY (release_id, metric_key, event_key)
+);
+
+CREATE INDEX IF NOT EXISTS metric_event_by_scope_date
+    ON metrics_pub.metric_event (release_id, scope_key, biz_date);
+
+GRANT USAGE ON SCHEMA metrics_pub TO warehouse_reader;
+GRANT SELECT ON metrics_pub.release, metrics_pub.active_release, metrics_pub.metric_event TO warehouse_reader;
