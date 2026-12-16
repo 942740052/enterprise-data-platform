@@ -63,5 +63,23 @@ for (const account of [
       coverage: { status: 'NOT_READY', missingDates: ['2026-10-31'] },
       totals: null,
     })
+
+    if (account.username === 'demo-owner') {
+      await page.getByRole('button', { name: '返回工作空间' }).click()
+      await page.getByRole('listitem').filter({ hasText: '技术运营' }).getByRole('button').click()
+      await expect(page.getByLabel('区间合计').locator('dd')).toHaveText(['4', '3', '560.00 分钟'])
+      await page.getByRole('combobox', { name: '团队', exact: true }).selectOption('X')
+      await page.getByRole('button', { name: '查询' }).click()
+      await expect(page.getByLabel('区间合计').locator('dd')).toHaveText(['3', '2', '825.00 分钟'])
+    } else {
+      const forbiddenTechops = await page.request.post('/api/v1/metrics/query', {
+        headers: { authorization: authenticatedQuery.headers().authorization },
+        data: {
+          ...authenticatedQuery.postDataJSON(), workspaceId: 'techops', datasetId: 'ticket_day',
+          metrics: ['tickets_created@1'], filters: { team_id: ['X'] },
+        },
+      })
+      expect(forbiddenTechops.status()).toBe(403)
+    }
   })
 }

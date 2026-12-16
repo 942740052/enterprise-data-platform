@@ -23,8 +23,8 @@ interface Result {
   releaseId: number | null
   dataAsOf: string | null
   coverage: { status: 'READY' | 'NOT_READY'; missingDates: string[] }
-  totals: Record<string, string | number> | null
-  rows: { bizDate: string; values: Record<string, string | number> }[]
+  totals: Record<string, string | number | null> | null
+  rows: { bizDate: string; values: Record<string, string | number | null> }[]
 }
 
 const props = defineProps<{
@@ -49,7 +49,10 @@ const trendPoints = computed(() => {
   if (!result.value || !trendMetric.value) return []
   const metricId = trendMetric.value.id
   return [
-    ...result.value.rows.map((row) => ({ date: row.bizDate, value: Number(row.values[metricId]) })),
+    ...result.value.rows.map((row) => ({
+      date: row.bizDate,
+      value: row.values[metricId] == null ? null : Number(row.values[metricId]),
+    })),
     ...result.value.coverage.missingDates.map((date) => ({ date, value: null })),
   ].sort((a, b) => a.date.localeCompare(b.date))
 })
@@ -112,8 +115,9 @@ async function query() {
   }
 }
 
-function display(metric: Metric, value?: string | number) {
-  if (value === undefined) return '—'
+function display(metric: Metric, value?: string | number | null) {
+  if (value == null) return '—'
+  if (metric.unit === '分钟') return `${value} 分钟`
   return metric.unit === 'CNY' ? `¥${value}` : String(value)
 }
 </script>

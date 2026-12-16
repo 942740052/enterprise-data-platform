@@ -15,6 +15,7 @@ GRANT CONNECT ON DATABASE warehouse TO warehouse_reader;
 SET ROLE warehouse_writer;
 
 CREATE SCHEMA IF NOT EXISTS retail_ods_trade;
+CREATE SCHEMA IF NOT EXISTS techops_ods_service_desk;
 CREATE SCHEMA IF NOT EXISTS metrics_pub;
 
 CREATE TABLE IF NOT EXISTS retail_ods_trade.payments (
@@ -72,6 +73,35 @@ CREATE TABLE IF NOT EXISTS metrics_pub.metric_event (
 
 CREATE INDEX IF NOT EXISTS metric_event_by_scope_date
     ON metrics_pub.metric_event (release_id, scope_key, biz_date);
+
+COMMENT ON COLUMN metrics_pub.metric_event.amount_minor IS
+    'Numeric contribution in the metric base unit (payment cents or duration milliseconds).';
+
+CREATE TABLE IF NOT EXISTS techops_ods_service_desk.tickets (
+    ticket_id text PRIMARY KEY,
+    team_id text NOT NULL,
+    created_at timestamptz NOT NULL,
+    resolved_at timestamptz,
+    status text NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS metrics_pub.pipeline_run (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    workspace_slug text NOT NULL,
+    dataset_slug text NOT NULL,
+    scheduled_for timestamptz,
+    attempt integer NOT NULL CHECK (attempt > 0),
+    status text NOT NULL CHECK (status IN ('RUNNING', 'SUCCEEDED', 'FAILED', 'INTERRUPTED')),
+    phase text NOT NULL CHECK (phase IN ('extract', 'build', 'publish')),
+    started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    finished_at timestamptz,
+    source_reference text,
+    release_id bigint REFERENCES metrics_pub.release (id),
+    error_kind text,
+    UNIQUE (workspace_slug, dataset_slug, scheduled_for, attempt),
+    CHECK ((status = 'RUNNING') = (finished_at IS NULL)),
+    CHECK ((status = 'SUCCEEDED') = (release_id IS NOT NULL))
+);
 
 GRANT USAGE ON SCHEMA metrics_pub TO warehouse_reader;
 GRANT SELECT ON metrics_pub.release, metrics_pub.active_release, metrics_pub.metric_event TO warehouse_reader;

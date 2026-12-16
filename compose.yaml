@@ -1,5 +1,26 @@
 name: enterprise-data-platform
 
+x-pipeline-runtime: &pipeline-runtime
+  image: enterprise-data-platform-pipeline
+  build:
+    context: .
+    dockerfile: data/Dockerfile
+  environment:
+    SOURCE_HOST: retail-source
+    RETAIL_SOURCE_PASSWORD: ${RETAIL_SOURCE_PASSWORD:-local-retail-reader-only}
+    WAREHOUSE_HOST: postgres
+    DBT_ENV_SECRET_WAREHOUSE_PASSWORD: ${WAREHOUSE_WRITER_PASSWORD:-local-warehouse-writer-only}
+    S3_ENDPOINT: http://objectstore:8333
+    AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-local-object-store}
+    AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-local-object-store-only}
+  depends_on:
+    retail-source:
+      condition: service_healthy
+    warehouse-init:
+      condition: service_completed_successfully
+    objectstore:
+      condition: service_started
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -34,7 +55,7 @@ services:
         condition: service_healthy
 
   retail-source:
-    profiles: [pipeline]
+    profiles: [pipeline, schedule]
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: retail_seed
@@ -52,20 +73,14 @@ services:
       retries: 20
 
   pipeline:
+    <<: *pipeline-runtime
     profiles: [pipeline]
-    build:
-      context: .
-      dockerfile: data/Dockerfile
-    environment:
-      SOURCE_HOST: retail-source
-      RETAIL_SOURCE_PASSWORD: ${RETAIL_SOURCE_PASSWORD:-local-retail-reader-only}
-      WAREHOUSE_HOST: postgres
-      DBT_ENV_SECRET_WAREHOUSE_PASSWORD: ${WAREHOUSE_WRITER_PASSWORD:-local-warehouse-writer-only}
-    depends_on:
-      retail-source:
-        condition: service_healthy
-      warehouse-init:
-        condition: service_completed_successfully
+
+  scheduler:
+    <<: *pipeline-runtime
+    profiles: [schedule]
+    command: [schedule]
+    restart: unless-stopped
 
   objectstore:
     image: chrislusf/seaweedfs:4.17

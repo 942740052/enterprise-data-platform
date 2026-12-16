@@ -41,7 +41,7 @@ function draw() {
     },
     yAxis: {
       type: 'value',
-      minInterval: props.unit === 'CNY' ? 0.01 : 1,
+      minInterval: props.unit === '单' ? 1 : 0.01,
       axisLabel: { color: '#526863', formatter: props.unit === 'CNY' ? '¥{value}' : '{value}' },
       splitLine: { lineStyle: { color: '#e5eeea' } },
     },

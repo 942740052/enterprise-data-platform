@@ -8,5 +8,5 @@ platform_warehouse:
       dbname: warehouse
       user: warehouse_writer
       password: "{{ env_var('DBT_ENV_SECRET_WAREHOUSE_PASSWORD') }}"
-      schema: retail_build_trade
+      schema: "{{ env_var('DBT_TARGET_SCHEMA') }}"
       threads: 2

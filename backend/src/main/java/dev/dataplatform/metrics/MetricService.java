@@ -1,6 +1,7 @@
 package dev.dataplatform.metrics;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
@@ -9,6 +10,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
@@ -96,9 +99,12 @@ class MetricService {
 
         Map<String, Object> totals = zeroes(definitions);
         if (!byDay.isEmpty()) {
+            Map<String, Definition> byMetric = definitions.stream()
+                    .collect(Collectors.toMap(Definition::metricId, Function.identity()));
             List<Aggregate> aggregates = warehouse.sql("""
                     SELECT biz_date, metric_key, SUM(amount_minor) AS amount_minor,
-                           COUNT(DISTINCT entity_key) AS entity_count
+                           COUNT(DISTINCT entity_key) AS entity_count,
+                           COUNT(amount_minor) AS value_count
                     FROM metrics_pub.metric_event
                     WHERE release_id = :release AND scope_key IN (:scopes) AND metric_key IN (:metrics)
                       AND biz_date BETWEEN :dateFrom AND :dateTo
@@ -111,10 +117,8 @@ class MetricService {
                     .param("dateTo", request.dateRange().to())
                     .query(Aggregate.class).list();
             for (Aggregate aggregate : aggregates) {
-                Object value = aggregate.amountMinor() == null
-                        ? aggregate.entityCount() : amount(aggregate.amountMinor());
                 Map<String, Object> target = aggregate.bizDate() == null ? totals : byDay.get(aggregate.bizDate());
-                target.put(aggregate.metricKey(), value);
+                target.put(aggregate.metricKey(), valueFor(byMetric.get(aggregate.metricKey()), aggregate));
             }
         }
 
@@ -197,9 +201,25 @@ class MetricService {
     private static Map<String, Object> zeroes(List<Definition> definitions) {
         Map<String, Object> result = new LinkedHashMap<>();
         for (Definition definition : definitions) {
-            result.put(definition.metricId(), "MONEY".equals(definition.aggregation()) ? "0.00" : 0L);
+            result.put(definition.metricId(), switch (definition.aggregation()) {
+                case "MONEY" -> "0.00";
+                case "DISTINCT" -> 0L;
+                case "AVG_MINUTES" -> null;
+                default -> throw new IllegalStateException("Unsupported aggregation");
+            });
         }
         return result;
+    }
+
+    private static Object valueFor(Definition definition, Aggregate aggregate) {
+        return switch (definition.aggregation()) {
+            case "MONEY" -> amount(aggregate.amountMinor());
+            case "DISTINCT" -> aggregate.entityCount();
+            case "AVG_MINUTES" -> aggregate.amountMinor().divide(
+                    BigDecimal.valueOf(aggregate.valueCount()).multiply(BigDecimal.valueOf(60_000)),
+                    2, RoundingMode.HALF_UP).toPlainString();
+            default -> throw new IllegalStateException("Unsupported aggregation");
+        };
     }
 
     private static String amount(BigDecimal minor) {
@@ -225,5 +245,6 @@ class MetricService {
                            String scopeLabel, List<String> scopes) {}
     private record Definition(String metricId, String name, String unit, String aggregation) {}
     private record Release(long id, LocalDate coveredFrom, LocalDate coveredTo, OffsetDateTime dataAsOf) {}
-    private record Aggregate(LocalDate bizDate, String metricKey, BigDecimal amountMinor, long entityCount) {}
+    private record Aggregate(LocalDate bizDate, String metricKey, BigDecimal amountMinor, long entityCount,
+                             long valueCount) {}
 }

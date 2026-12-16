@@ -1,0 +1,7 @@
+version: 2
+
+sources:
+  - name: techops_ods
+    schema: techops_ods_service_desk
+    tables:
+      - name: tickets

@@ -8,19 +8,28 @@
 
 ```powershell
 docker compose up --build --detach --wait --wait-timeout 180
-docker compose run --build --rm pipeline
+docker compose run --build --rm pipeline seed-techops
+docker compose --profile schedule up -d scheduler
 ```
 
-打开 [工作台](http://localhost:5173)，用任一合成账号登录，在「零售经营」选择「查看指标」。第二条命令从独立的 PostgreSQL 演示源读取数据，运行 dbt 校验和建模，然后发布看板版本。工作台和对象存储只绑定本机回环地址。这套环境用于本地开发与验收。
+打开 [工作台](http://localhost:5173)，用演示账号登录。调度器启动后会从 PostgreSQL 和 S3 各运行一次，随后每小时执行。「零售经营」显示交易指标，「技术运营」显示 IT 工单指标。工作台和对象存储只绑定本机回环地址。这套环境用于本地开发与验收。
 
 | 账号 | 本地演示密码 | 可见空间 |
 | --- | --- | --- |
 | `demo-owner` | `LocalOwner!2026` | 零售经营的 A/B 门店，技术运营 |
 | `demo-retail` | `LocalRetail!2026` | 零售经营的 A 门店 |
 
-可在 [健康检查](http://localhost:5173/actuator/health) 验证应用与数据库，在 [OIDC 配置](http://localhost:5173/auth/realms/platform/.well-known/openid-configuration) 验证登录服务。自定义端口和本地容器参数可以从 `.env.example` 复制到 `.env` 后调整。停止环境用 `docker compose --profile pipeline down`，本地数据卷会保留。
+可在 [健康检查](http://localhost:5173/actuator/health) 验证应用与数据库，在 [OIDC 配置](http://localhost:5173/auth/realms/platform/.well-known/openid-configuration) 验证登录服务。自定义端口和本地容器参数可以从 `.env.example` 复制到 `.env` 后调整。停止环境用 `docker compose --profile pipeline --profile schedule down`，本地数据卷会保留。
 
-默认查询 2026 年 11 月 1–2 日。两个演示账号分别可核对实付 250.00 元和 170.00 元，退款均为 30.00 元。重复运行快照时，相同内容复用原发布版本。两个业务域的合成数据与预期值位于 `domains/`。查看 [当前 API 合同](contracts/openapi.yaml) 和 [验收明细](docs/04-双业务域验收样例.md)。
+默认查询 2026 年 11 月 1–2 日。零售的两个演示账号分别可核对实付 250.00 元和 170.00 元，退款均为 30.00 元。使用 `demo-owner` 打开技术运营，可以核对 4 个创建工单、3 个解决工单和平均解决用时 560.00 分钟。相同快照复用原发布版本。[当前 API 合同](contracts/openapi.yaml) · [验收明细](docs/04-双业务域验收样例.md)
+
+```powershell
+# 查看最近 10 次运行，每行是一条批次记录
+docker compose run --rm pipeline history --limit 10
+# 手动重新提取、校验和发布指定数据集
+docker compose run --rm pipeline run retail
+docker compose run --rm pipeline run techops
+```
 
 ## 项目入口
 
@@ -36,4 +45,4 @@ docker compose run --build --rm pipeline
 
 先通过 PostgreSQL 接通一个零售主题，从源数据到已发布指标打通一条链路。随后通过 S3 CSV 注册 IT 工单主题，复用已有目录、质量、权限、发布和查询。IT 工单的交付应只增加域配置、模型、指标定义和测试样例。平台改动进入通用组件工单，并通过两域回归验证。
 
-当前版本交付本地 PostgreSQL 一致性快照、零售模型、版本化发布和指标看板。后续按实施工单加入持久化批次清单、增量接入、定时编排和 S3 工单链路。小时批处理的服务目标以企业内部试点数据验证为准。
+当前交付 PostgreSQL 一致性快照、S3 CSV 清单快照、共同的版本化发布和指标看板，以及 Docker Compose 环境中的小时调度与失败重试。后续工单包括 PostgreSQL 增量位点、生产调度接入和可视化批次运维。[调度规则与联动方式](docs/05-系统联动指南.md)

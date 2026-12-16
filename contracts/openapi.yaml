@@ -167,8 +167,9 @@ components:
       type: object
       additionalProperties:
         oneOf:
-          - { type: string, description: 金额为两位小数字符串 }
-          - { type: integer, description: 订单数为期内去重计数 }
+          - { type: string, description: 金额和平均时长为两位小数字符串 }
+          - { type: integer, description: 计数指标为期内去重计数 }
+          - { type: 'null', description: 覆盖完整且没有可计算均值的记录 }
     MetricResult:
       type: object
       required: [releaseId, metricVersions, dataAsOf, coverage, totals, rows]

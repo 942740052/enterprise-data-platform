@@ -34,6 +34,12 @@ jobs:
         run: docker compose run --build --rm pipeline
       - name: Verify snapshot replay, quality and correction
         run: python3 tests/verify_snapshot_pipeline.py
+      - name: Publish S3 ticket snapshot
+        run: |
+          docker compose run --rm pipeline seed-techops
+          docker compose run --rm pipeline run techops
+      - name: Verify scheduled retry and S3 partition replacement
+        run: docker compose run --rm -T --no-deps --entrypoint python pipeline - < tests/verify_techops_pipeline.py
       - name: Verify login and workspace isolation
         working-directory: frontend
         run: |
@@ -45,4 +51,4 @@ jobs:
         run: docker compose --profile pipeline logs --no-color --tail 120
       - name: Stop platform
         if: always()
-        run: docker compose --profile pipeline down
+        run: docker compose --profile pipeline --profile schedule down

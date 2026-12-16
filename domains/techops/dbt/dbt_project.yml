@@ -1,0 +1,7 @@
+name: techops_service_desk
+config-version: 2
+version: "1.0.0"
+profile: platform_warehouse
+models:
+  techops_service_desk:
+    +materialized: table
