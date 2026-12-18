@@ -6,7 +6,9 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 from typing import Callable
 
@@ -15,6 +17,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 
 import ticket_source
+from snapshot_errors import InputRejected
 
 TABLES = {
     "payments": ("payment_id", "order_id", "store_id", "currency", "status", "event_at", "amount_minor"),
@@ -40,7 +43,7 @@ def extract(source, warehouse):
             "SELECT covered_from, covered_to, data_as_of FROM trade.snapshot_coverage"
         ).fetchone()
         if coverage is None:
-            raise ValueError("The source must declare snapshot coverage before publication")
+            raise InputRejected("SOURCE_COVERAGE_INVALID", "The source must declare snapshot coverage before publication")
 
         for table, columns in TABLES.items():
             column_list = sql.SQL(", ").join(map(sql.Identifier, columns))
@@ -93,7 +96,7 @@ def publish(warehouse, dataset, coverage, run_id):
             events.execute(select_events + sql.SQL(" ORDER BY metric_key, event_key"))
             for event in events:
                 if not covered_from <= event[2] <= covered_to:
-                    raise ValueError(f"Modeled event {event[1]} falls outside source coverage")
+                    raise InputRejected("SOURCE_COVERAGE_INVALID", "A modeled event falls outside source coverage")
                 fingerprint.update(json.dumps(event, default=str).encode() + b"\n")
 
         digest = fingerprint.hexdigest()
@@ -177,6 +180,24 @@ def start_run(warehouse, dataset, scheduled_for):
     ).fetchone()[0]
 
 
+def build(name, dataset):
+    with TemporaryDirectory() as output:
+        try:
+            subprocess.run(
+                ["dbt", "build", "--project-dir", f"projects/{name}", "--profiles-dir", ".",
+                 "--target-path", output],
+                check=True, timeout=600, env={**os.environ, "DBT_TARGET_SCHEMA": dataset.schema},
+            )
+        except subprocess.CalledProcessError:
+            try:
+                results = json.loads((Path(output) / "run_results.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raise InputRejected("BUILD_FAILED", "dbt build failed") from None
+            if any(row["unique_id"].startswith("test.") and row["status"] == "fail" for row in results["results"]):
+                raise InputRejected("DBT_TEST_FAILED", "A dbt quality test rejected the data") from None
+            raise InputRejected("BUILD_FAILED", "dbt build failed") from None
+
+
 def run(name, scheduled_for=None):
     dataset = DATASETS[name]
     with connect_warehouse() as warehouse:
@@ -198,19 +219,19 @@ def run(name, scheduled_for=None):
                 "UPDATE metrics_pub.pipeline_run SET phase = 'build', source_reference = %s WHERE id = %s",
                 (reference, run_id),
             )
-            subprocess.run(
-                ["dbt", "build", "--project-dir", f"projects/{name}", "--profiles-dir", "."],
-                check=True, timeout=600, env={**os.environ, "DBT_TARGET_SCHEMA": dataset.schema},
-            )
+            build(name, dataset)
             warehouse.execute("UPDATE metrics_pub.pipeline_run SET phase = 'publish' WHERE id = %s", (run_id,))
             release = publish(warehouse, dataset, coverage, run_id)
         except Exception as error:
+            code = error.code if isinstance(error, InputRejected) else None
+            if isinstance(error, subprocess.TimeoutExpired):
+                code = "BUILD_TIMEOUT"
             warehouse.execute(
                 """
                 UPDATE metrics_pub.pipeline_run SET status = 'FAILED', finished_at = clock_timestamp(),
-                    error_kind = %s WHERE id = %s AND status = 'RUNNING'
+                    error_kind = %s, diagnostic_code = %s WHERE id = %s AND status = 'RUNNING'
                 """,
-                (type(error).__name__, run_id),
+                (type(error).__name__, code, run_id),
             )
             raise
         print(f"Published {dataset.workspace}/{dataset.key} release {release} (batch {run_id})")

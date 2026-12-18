@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY data/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY data/publish_snapshot.py data/ticket_source.py .
+COPY data/publish_snapshot.py data/ticket_source.py data/snapshot_errors.py .
 COPY data/profiles.yml .
 COPY domains/retail/dbt ./projects/retail
 COPY domains/techops/dbt ./projects/techops

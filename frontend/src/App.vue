@@ -2,11 +2,13 @@
 import Keycloak from 'keycloak-js'
 import { onMounted, ref } from 'vue'
 import MetricDashboard from './MetricDashboard.vue'
+import PipelineHistory from './PipelineHistory.vue'
 
 interface Workspace {
   slug: string
   name: string
   description: string
+  canViewPipelineRuns: boolean
 }
 
 const identity = new Keycloak({
@@ -18,6 +20,7 @@ const state = ref<'loading' | 'signed-out' | 'ready' | 'failed'>('loading')
 const username = ref('')
 const workspaces = ref<Workspace[]>([])
 const selectedWorkspace = ref<Workspace | null>(null)
+const activePanel = ref<'metrics' | 'runs'>('metrics')
 const home = new URL('/', window.location.origin).href
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -66,6 +69,11 @@ async function beginSession(action: 'login' | 'logout') {
 
 function refreshPage() {
   window.location.reload()
+}
+
+function openWorkspace(workspace: Workspace) {
+  activePanel.value = 'metrics'
+  selectedWorkspace.value = workspace
 }
 </script>
 
@@ -126,8 +134,16 @@ function refreshPage() {
         <p v-else-if="workspaces.length === 0" class="notice" role="status">
           当前账号还没有工作空间权限，请联系空间管理员。
         </p>
-        <MetricDashboard v-else-if="selectedWorkspace" :key="selectedWorkspace.slug"
-          :workspace-id="selectedWorkspace.slug" :request="request" />
+        <template v-else-if="selectedWorkspace">
+          <nav v-if="selectedWorkspace.canViewPipelineRuns" class="workspace-panels" aria-label="工作空间页面">
+            <button type="button" :aria-pressed="activePanel === 'metrics'" @click="activePanel = 'metrics'">指标看板</button>
+            <button type="button" :aria-pressed="activePanel === 'runs'" @click="activePanel = 'runs'">批次运维</button>
+          </nav>
+          <PipelineHistory v-if="activePanel === 'runs' && selectedWorkspace.canViewPipelineRuns"
+            :key="selectedWorkspace.slug" :workspace-id="selectedWorkspace.slug" :request="request" />
+          <MetricDashboard v-else :key="selectedWorkspace.slug"
+            :workspace-id="selectedWorkspace.slug" :request="request" />
+        </template>
         <ul v-else class="workspace-grid" aria-label="已授权工作空间">
           <li v-for="workspace in workspaces" :key="workspace.slug" class="workspace">
             <div class="workspace-top">
@@ -136,7 +152,7 @@ function refreshPage() {
             </div>
             <h2>{{ workspace.name }}</h2>
             <p>{{ workspace.description }}</p>
-            <button class="workspace-action" @click="selectedWorkspace = workspace">查看指标<span aria-hidden="true">→</span></button>
+            <button class="workspace-action" @click="openWorkspace(workspace)">查看指标<span aria-hidden="true">→</span></button>
           </li>
         </ul>
       </main>

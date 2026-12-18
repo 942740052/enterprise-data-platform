@@ -105,3 +105,23 @@ CREATE TABLE IF NOT EXISTS metrics_pub.pipeline_run (
 
 GRANT USAGE ON SCHEMA metrics_pub TO warehouse_reader;
 GRANT SELECT ON metrics_pub.release, metrics_pub.active_release, metrics_pub.metric_event TO warehouse_reader;
+
+ALTER TABLE metrics_pub.pipeline_run ADD COLUMN IF NOT EXISTS diagnostic_code text;
+
+CREATE INDEX IF NOT EXISTS pipeline_run_by_workspace
+    ON metrics_pub.pipeline_run (workspace_slug, id DESC);
+
+CREATE OR REPLACE VIEW metrics_pub.pipeline_run_summary AS
+SELECT id, workspace_slug, dataset_slug, scheduled_for, attempt, status, phase, started_at,
+       finished_at, release_id,
+       CASE
+           WHEN status = 'INTERRUPTED' THEN 'WORKER_INTERRUPTED'
+           WHEN status = 'FAILED' THEN COALESCE(diagnostic_code, CASE phase
+               WHEN 'extract' THEN 'EXTRACT_FAILED'
+               WHEN 'build' THEN 'BUILD_FAILED'
+               WHEN 'publish' THEN 'PUBLISH_FAILED'
+           END)
+       END AS diagnostic_code
+FROM metrics_pub.pipeline_run;
+
+GRANT SELECT ON metrics_pub.pipeline_run_summary TO warehouse_reader;

@@ -24,12 +24,14 @@ docker compose --profile schedule up -d scheduler
 默认查询 2026 年 11 月 1–2 日。零售的两个演示账号分别可核对实付 250.00 元和 170.00 元，退款均为 30.00 元。使用 `demo-owner` 打开技术运营，可以核对 4 个创建工单、3 个解决工单和平均解决用时 560.00 分钟。相同快照复用原发布版本。[当前 API 合同](contracts/openapi.yaml) · [验收明细](docs/04-双业务域验收样例.md)
 
 ```powershell
-# 查看最近 10 次运行，每行是一条批次记录
+# 从终端查看最近 10 次运行，每行是一条批次记录
 docker compose run --rm pipeline history --limit 10
 # 手动重新提取、校验和发布指定数据集
 docker compose run --rm pipeline run retail
 docker compose run --rm pipeline run techops
 ```
+
+也可以用 `demo-owner` 进入工作空间，点击「批次运维」按状态筛选运行记录。页面展示批次号、处理阶段、尝试次数、发布版本和经过筛选的失败诊断。工作空间通过独立的运维授权开放此入口。
 
 ## 项目入口
 
@@ -45,4 +47,4 @@ docker compose run --rm pipeline run techops
 
 先通过 PostgreSQL 接通一个零售主题，从源数据到已发布指标打通一条链路。随后通过 S3 CSV 注册 IT 工单主题，复用已有目录、质量、权限、发布和查询。IT 工单的交付应只增加域配置、模型、指标定义和测试样例。平台改动进入通用组件工单，并通过两域回归验证。
 
-当前交付 PostgreSQL 一致性快照、S3 CSV 清单快照、共同的版本化发布和指标看板，以及 Docker Compose 环境中的小时调度与失败重试。后续工单包括 PostgreSQL 增量位点、生产调度接入和可视化批次运维。[调度规则与联动方式](docs/05-系统联动指南.md)
+当前交付 PostgreSQL 一致性快照、S3 CSV 清单快照、共同的版本化发布和指标看板，以及 Docker Compose 环境中的小时调度、失败重试和批次历史。后续工单包括 PostgreSQL 增量位点、受控补数与生产编排接入。[调度规则与联动方式](docs/05-系统联动指南.md)

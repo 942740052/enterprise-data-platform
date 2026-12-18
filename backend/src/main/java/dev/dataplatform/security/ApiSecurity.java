@@ -18,7 +18,7 @@ public class ApiSecurity {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/session", "/api/v1/workspaces",
-                                "/api/v1/metric-datasets").authenticated()
+                                "/api/v1/metric-datasets", "/api/v1/pipeline-runs").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/metrics/query").authenticated()
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
