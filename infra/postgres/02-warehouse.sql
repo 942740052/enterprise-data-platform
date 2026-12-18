@@ -1,5 +1,6 @@
 \getenv writer_password WAREHOUSE_WRITER_PASSWORD
 \getenv reader_password WAREHOUSE_READER_PASSWORD
+\getenv worker_password RELEASE_WORKER_PASSWORD
 
 SELECT 'CREATE ROLE warehouse_writer LOGIN' WHERE NOT EXISTS (
     SELECT FROM pg_roles WHERE rolname = 'warehouse_writer'
@@ -9,6 +10,11 @@ SELECT 'CREATE ROLE warehouse_reader LOGIN' WHERE NOT EXISTS (
 ) \gexec
 ALTER ROLE warehouse_writer PASSWORD :'writer_password';
 ALTER ROLE warehouse_reader PASSWORD :'reader_password';
+SELECT 'CREATE ROLE release_worker LOGIN' WHERE NOT EXISTS (
+    SELECT FROM pg_roles WHERE rolname = 'release_worker'
+) \gexec
+ALTER ROLE release_worker PASSWORD :'worker_password';
+GRANT CONNECT ON DATABASE warehouse, platform TO release_worker;
 GRANT CONNECT, CREATE ON DATABASE warehouse TO warehouse_writer;
 GRANT CONNECT ON DATABASE warehouse TO warehouse_reader;
 
@@ -57,6 +63,22 @@ CREATE TABLE IF NOT EXISTS metrics_pub.active_release (
     PRIMARY KEY (workspace_slug, dataset_slug),
     FOREIGN KEY (workspace_slug, dataset_slug, release_id)
         REFERENCES metrics_pub.release (workspace_slug, dataset_slug, id)
+);
+ALTER TABLE metrics_pub.active_release ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1;
+ALTER TABLE metrics_pub.active_release ADD COLUMN IF NOT EXISTS resume_release_id bigint
+    REFERENCES metrics_pub.release (id);
+
+-- A platform operation can be delivered again after a crash between database commits.
+CREATE TABLE IF NOT EXISTS metrics_pub.release_receipt (
+    operation_id uuid PRIMARY KEY,
+    workspace_slug text NOT NULL,
+    dataset_slug text NOT NULL,
+    action text NOT NULL CHECK (action IN ('ROLLBACK', 'RESUME')),
+    expected_release_id bigint NOT NULL,
+    expected_revision bigint NOT NULL,
+    target_release_id bigint NOT NULL,
+    error_code text,
+    processed_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
 CREATE TABLE IF NOT EXISTS metrics_pub.metric_event (
@@ -163,12 +185,42 @@ CREATE INDEX IF NOT EXISTS pipeline_run_by_workspace
 CREATE INDEX IF NOT EXISTS latest_settled_run
     ON metrics_pub.pipeline_run (workspace_slug, dataset_slug, id DESC) WHERE status <> 'RUNNING';
 
+CREATE INDEX IF NOT EXISTS successful_release_run
+    ON metrics_pub.pipeline_run (workspace_slug, dataset_slug, release_id, id DESC)
+    WHERE status = 'SUCCEEDED' AND project_digest IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS metrics_pub.quality_contract (
+    project_digest text PRIMARY KEY CHECK (project_digest ~ '^[a-f0-9]{64}$'),
+    required_rules text[] NOT NULL CHECK (cardinality(required_rules) > 0)
+);
+
+CREATE OR REPLACE VIEW metrics_pub.release_candidate AS
+SELECT r.workspace_slug, r.dataset_slug, r.id AS release_id, r.covered_from, r.covered_to,
+       r.data_as_of, evidence.id AS batch_id, evidence.finished_at, evidence.project_digest
+FROM metrics_pub.release r JOIN LATERAL (
+    SELECT run.id, run.finished_at, run.project_digest FROM metrics_pub.pipeline_run run
+    JOIN metrics_pub.quality_contract contract USING (project_digest)
+    WHERE run.workspace_slug = r.workspace_slug AND run.dataset_slug = r.dataset_slug
+      AND run.release_id = r.id AND run.status = 'SUCCEEDED' AND run.project_digest IS NOT NULL
+      AND (SELECT bool_and(outcome = 'PASS')
+               AND array_agg(rule_code ORDER BY rule_code COLLATE "C") = contract.required_rules
+           FROM metrics_pub.quality_result WHERE run_id = run.id)
+    ORDER BY run.id DESC LIMIT 1
+) evidence ON true;
+
+GRANT USAGE ON SCHEMA metrics_pub TO release_worker;
+GRANT SELECT ON metrics_pub.release_candidate TO warehouse_reader, release_worker;
+GRANT SELECT ON metrics_pub.release, metrics_pub.active_release, metrics_pub.metric_event TO release_worker;
+GRANT UPDATE (release_id, revision, resume_release_id) ON metrics_pub.active_release TO release_worker;
+GRANT SELECT, INSERT ON metrics_pub.release_receipt TO release_worker;
+
 -- An in-flight retry must not hide the last settled failure. Reading an old
 -- snapshot again doesn't advance the business source's timestamp.
 CREATE OR REPLACE VIEW metrics_pub.release_health AS
 SELECT active.workspace_slug, active.dataset_slug, active.release_id, r.covered_from,
        r.covered_to, r.data_as_of,
        CASE
+           WHEN active.resume_release_id IS NOT NULL THEN 'RELEASE_PINNED'
            WHEN settled.status IN ('FAILED', 'INTERRUPTED') THEN 'REFRESH_FAILED'
            WHEN r.data_as_of < CURRENT_TIMESTAMP - interval '90 minutes' THEN 'SOURCE_LAG'
        END AS stale_reason

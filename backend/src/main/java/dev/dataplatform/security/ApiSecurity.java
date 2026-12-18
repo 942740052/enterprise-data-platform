@@ -21,8 +21,10 @@ public class ApiSecurity {
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/session", "/api/v1/workspaces",
                                 "/api/v1/metric-datasets", "/api/v1/pipeline-runs",
-                                "/api/v1/quality/results").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/metrics/query").authenticated()
+                                "/api/v1/quality/results", "/api/v1/releases", "/api/v1/operations",
+                                "/api/v1/operations/*").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/metrics/query",
+                                "/api/v1/datasets/*/rollback", "/api/v1/datasets/*/resume").authenticated()
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
                 .build();

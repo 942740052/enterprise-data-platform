@@ -47,6 +47,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:-local-postgres-only}
       WAREHOUSE_WRITER_PASSWORD: ${WAREHOUSE_WRITER_PASSWORD:-local-warehouse-writer-only}
       WAREHOUSE_READER_PASSWORD: ${WAREHOUSE_READER_PASSWORD:-local-warehouse-reader-only}
+      RELEASE_WORKER_PASSWORD: ${RELEASE_WORKER_PASSWORD:-local-release-worker-only}
     entrypoint: [psql, -X, -v, ON_ERROR_STOP=1, -f, /init/02-warehouse.sql]
     volumes:
       - ./infra/postgres/02-warehouse.sql:/init/02-warehouse.sql:ro
@@ -146,6 +147,19 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+
+  release-worker:
+    build:
+      context: .
+      dockerfile: data/ReleaseWorker.Dockerfile
+    environment:
+      PLATFORM_HOST: postgres
+      WAREHOUSE_HOST: postgres
+      RELEASE_WORKER_PASSWORD: ${RELEASE_WORKER_PASSWORD:-local-release-worker-only}
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
 
   frontend:
     build:

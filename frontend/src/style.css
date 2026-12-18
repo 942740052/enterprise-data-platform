@@ -284,6 +284,8 @@ h3 { font-size: 16px; line-height: 1.4; }
   .metric-summary dd { font-size: clamp(18px, 4vw, 26px); }
 }
 @media (max-width: 540px) {
+  .workspace-panels { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 3px; }
+  .workspace-panels button { padding: 9px 2px; font-size: 13px; }
   .workspace-grid, .metric-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workspace-grid { grid-template-columns: minmax(0, 1fr); }
   .workspace-hero { min-height: 122px; }

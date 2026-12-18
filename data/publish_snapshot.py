@@ -3,7 +3,6 @@
 import argparse
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -21,6 +20,7 @@ import postgres_source
 import quality
 import replay
 import ticket_source
+from release_digest import release_digest, verify_stored_release
 from snapshot_errors import InputRejected
 
 RETRY_DELAY = timedelta(minutes=1)
@@ -46,27 +46,19 @@ def connect_warehouse():
     return psycopg.connect(
         host=os.environ["WAREHOUSE_HOST"], dbname="warehouse", user="warehouse_writer",
         password=os.environ["DBT_ENV_SECRET_WAREHOUSE_PASSWORD"], autocommit=True,
-        connect_timeout=10,
+        connect_timeout=10, options="-c timezone=UTC",
     )
 
 
 def publish(warehouse, dataset, coverage, run_id):
     covered_from, covered_to, data_as_of = coverage
-    fingerprint = sha256(json.dumps(coverage, default=str).encode())
     select_events = sql.SQL("""
         SELECT metric_key, event_key, biz_date, scope_key, amount_minor, entity_key
         FROM {}
     """).format(sql.Identifier(dataset.schema, dataset.model))
     with warehouse.transaction():
         warehouse.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        with warehouse.cursor(name="release_fingerprint") as events:
-            events.execute(select_events + sql.SQL(" ORDER BY metric_key, event_key"))
-            for event in events:
-                if not covered_from <= event[2] <= covered_to:
-                    raise InputRejected("SOURCE_COVERAGE_INVALID", "A modeled event falls outside source coverage")
-                fingerprint.update(json.dumps(event, default=str).encode() + b"\n")
-
-        digest = fingerprint.hexdigest()
+        digest = release_digest(warehouse, coverage, select_events)
         release = warehouse.execute(
             """
             SELECT id FROM metrics_pub.release
@@ -91,15 +83,22 @@ def publish(warehouse, dataset, coverage, run_id):
                     SELECT {}, modeled.* FROM ({}) AS modeled
                 """).format(sql.Literal(release[0]), select_events)
             )
+        else:
+            verify_stored_release(warehouse, release[0], digest)
 
-        warehouse.execute(
+        switched = warehouse.execute(
             """
-            INSERT INTO metrics_pub.active_release (workspace_slug, dataset_slug, release_id)
+            INSERT INTO metrics_pub.active_release AS active (workspace_slug, dataset_slug, release_id)
             VALUES (%s, %s, %s)
-            ON CONFLICT (workspace_slug, dataset_slug) DO UPDATE SET release_id = EXCLUDED.release_id
+            ON CONFLICT (workspace_slug, dataset_slug) DO UPDATE
+            SET release_id = EXCLUDED.release_id,
+                revision = active.revision + (active.release_id <> EXCLUDED.release_id)::int
+            WHERE active.resume_release_id IS NULL
             """,
             (dataset.workspace, dataset.key, release[0]),
         )
+        if switched.rowcount != 1:
+            raise InputRejected("RELEASE_PINNED", "Historical release is pinned")
         warehouse.execute(
             """
             UPDATE metrics_pub.pipeline_run SET status = 'SUCCEEDED', release_id = %s,
@@ -169,6 +168,13 @@ def run(name, scheduled_for=None, *, resnapshot=False):
         if not lock_dataset(warehouse, dataset):
             if scheduled_for is None:
                 raise RuntimeError(f"{name} already has a running snapshot")
+            return
+        if warehouse.execute("""
+            SELECT 1 FROM metrics_pub.active_release
+            WHERE workspace_slug = %s AND dataset_slug = %s AND resume_release_id IS NOT NULL
+            """, (dataset.workspace, dataset.key)).fetchone():
+            if scheduled_for is None:
+                raise InputRejected("RELEASE_PINNED", "Resume publication before running this dataset")
             return
         run_id = start_run(warehouse, dataset, scheduled_for)
         if run_id is None:

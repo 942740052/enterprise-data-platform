@@ -10,6 +10,8 @@ test('keeps workspace data behind authentication', async ({ request }) => {
   expect((await request.post('/api/v1/metrics/query', { data: {} })).status()).toBe(401)
   expect((await request.get('/api/v1/pipeline-runs?workspaceId=retail')).status()).toBe(401)
   expect((await request.get('/api/v1/quality/results?workspaceId=retail')).status()).toBe(401)
+  expect((await request.get('/api/v1/releases?workspaceId=retail')).status()).toBe(401)
+  expect((await request.post('/api/v1/datasets/trade_day/rollback', { data: {} })).status()).toBe(401)
 })
 
 for (const account of [
@@ -55,6 +57,16 @@ for (const account of [
       expect(forbidden.status()).toBe(403)
       await expect(page.getByRole('button', { name: '批次运维' })).toHaveCount(0)
       await expect(page.getByRole('button', { name: '质量中心' })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '发布管理' })).toHaveCount(0)
+      for (const path of ['releases', 'operations']) {
+        expect((await page.request.get(`/api/v1/${path}?workspaceId=retail`, {
+          headers: { authorization },
+        })).status()).toBe(403)
+      }
+      expect((await page.request.post('/api/v1/datasets/trade_day/rollback', {
+        headers: { authorization, 'Idempotency-Key': crypto.randomUUID() },
+        data: { workspaceId: 'retail', expectedReleaseId: 1, expectedRevision: 1, targetReleaseId: 2, reason: 'test' },
+      })).status()).toBe(403)
       expect((await page.request.get('/api/v1/quality/results?workspaceId=retail', {
         headers: { authorization },
       })).status()).toBe(403)

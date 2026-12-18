@@ -53,6 +53,7 @@ const diagnostics: Record<string, string> = {
   EXTRACT_FAILED: '读取或校验源数据时失败。检查数据源连接及作业日志。',
   BUILD_FAILED: '建模或校验失败。检查 dbt 作业日志。',
   PUBLISH_FAILED: '发布失败。检查数仓事务与作业日志。',
+  INTEGRITY_FAILED: '已有版本的内容与原发布摘要不符。请核查数仓和归档。',
   WORKER_INTERRUPTED: '前一次任务进程中断，调度器已发现未结束的批次。',
 }
 

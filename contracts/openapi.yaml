@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: 企业数据中台 API
-  version: 0.4.0
+  version: 0.5.0
 paths:
   /actuator/health:
     get:
@@ -202,7 +202,172 @@ paths:
           description: 需要有效的企业身份令牌
         "403":
           description: 需要该工作空间的批次运维权限
+  /api/v1/releases:
+    get:
+      operationId: listReleases
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - name: before
+          in: query
+          description: 上一页返回的 nextBefore
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+      responses:
+        "200":
+          description: 有完整质量报告的版本，按每个版本最近一次通过检查的成功批次号倒序
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [releases, nextBefore]
+                properties:
+                  releases:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Release'
+                  nextBefore: { type: [integer, 'null'], format: int64 }
+        "400":
+          description: 分页参数无效
+        "401":
+          description: 需要有效的企业身份令牌
+        "403":
+          $ref: '#/components/responses/ReleaseForbidden'
+  /api/v1/operations:
+    get:
+      operationId: listReleaseOperations
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        "200":
+          description: 工作空间内最近提交的 20 条发布操作
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReleaseOperation'
+        "400":
+          description: 缺少工作空间
+        "401":
+          description: 需要有效的企业身份令牌
+        "403":
+          $ref: '#/components/responses/ReleaseForbidden'
+  /api/v1/operations/{operationId}:
+    get:
+      operationId: getReleaseOperation
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - name: operationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: 该操作的当前状态和处理结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleaseOperation'
+        "400":
+          description: 缺少工作空间或操作 ID 无效
+        "401":
+          description: 需要有效的企业身份令牌
+        "403":
+          $ref: '#/components/responses/ReleaseForbidden'
+        "404":
+          description: 该工作空间中未找到操作
+  /api/v1/datasets/{datasetId}/rollback:
+    post:
+      operationId: rollbackRelease
+      description: 切换到通过核验的历史版本并暂停此数据集的更新
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/DatasetId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/ReleaseCommand'
+      responses:
+        "202":
+          $ref: '#/components/responses/ReleaseAccepted'
+        "400":
+          description: 请求键、操作原因或版本参数无效
+        "401":
+          description: 需要有效的企业身份令牌
+        "403":
+          $ref: '#/components/responses/ReleaseForbidden'
+        "404":
+          description: 数据集不存在或当前版本、目标版本缺少有效的发布证据
+        "409":
+          description: 版本、修订号或暂停状态已变化，或同一请求键对应不同参数
+  /api/v1/datasets/{datasetId}/resume:
+    post:
+      operationId: resumePublication
+      description: 恢复到回滚前记录的版本并允许后续更新
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/DatasetId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/ReleaseCommand'
+      responses:
+        "202":
+          $ref: '#/components/responses/ReleaseAccepted'
+        "400":
+          description: 请求键、操作原因或版本参数无效
+        "401":
+          description: 需要有效的企业身份令牌
+        "403":
+          $ref: '#/components/responses/ReleaseForbidden'
+        "404":
+          description: 数据集不存在或当前版本、目标版本缺少有效的发布证据
+        "409":
+          description: 版本、修订号或暂停状态已变化，或同一请求键对应不同参数
 components:
+  parameters:
+    WorkspaceId:
+      name: workspaceId
+      in: query
+      required: true
+      schema: { type: string }
+    DatasetId:
+      name: datasetId
+      in: path
+      required: true
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 每次新操作生成一个 UUID。同一身份、同一动作重试须原样复用请求键和参数。
+      schema: { type: string, format: uuid }
+  requestBodies:
+    ReleaseCommand:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [workspaceId, expectedReleaseId, expectedRevision, targetReleaseId, reason]
+            properties:
+              workspaceId: { type: string }
+              expectedReleaseId: { type: integer, format: int64, minimum: 1 }
+              expectedRevision: { type: integer, format: int64, minimum: 1 }
+              targetReleaseId: { type: integer, format: int64, minimum: 1 }
+              reason: { type: string, minLength: 1, maxLength: 500, description: 不允许仅填写空白 }
+  responses:
+    ReleaseForbidden:
+      description: 需要该工作空间的发布管理权限
+    ReleaseAccepted:
+      description: 已受理或返回同一操作的当前状态，按 operationId 查询最终结果
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ReleaseOperation'
   securitySchemes:
     bearerJwt:
       type: http
@@ -211,12 +376,49 @@ components:
   schemas:
     Workspace:
       type: object
-      required: [slug, name, description, canViewPipelineRuns]
+      required: [slug, name, description, canViewPipelineRuns, canManageReleases]
       properties:
         slug: { type: string }
         name: { type: string }
         description: { type: string }
         canViewPipelineRuns: { type: boolean }
+        canManageReleases: { type: boolean }
+    Release:
+      type: object
+      required: [datasetId, releaseId, batchId, finishedAt, coveredFrom, coveredTo, dataAsOf,
+                 projectDigest, activeReleaseId, revision, resumeReleaseId]
+      properties:
+        datasetId: { type: string }
+        releaseId: { type: integer, format: int64 }
+        batchId: { type: integer, format: int64 }
+        finishedAt: { type: string, format: date-time }
+        coveredFrom: { type: string, format: date }
+        coveredTo: { type: string, format: date }
+        dataAsOf: { type: string, format: date-time }
+        projectDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        activeReleaseId: { type: integer, format: int64 }
+        revision: { type: integer, format: int64, description: 当前数据集每次切换生效版本时递增 }
+        resumeReleaseId: { type: [integer, 'null'], format: int64, description: 暂停更新时可恢复的原版本 }
+    ReleaseOperation:
+      type: object
+      required: [operationId, workspaceId, datasetId, action, actorName, expectedReleaseId,
+                 expectedRevision, targetReleaseId, reason, status, errorCode, createdAt, finishedAt]
+      properties:
+        operationId: { type: string, format: uuid }
+        workspaceId: { type: string }
+        datasetId: { type: string }
+        action: { enum: [ROLLBACK, RESUME] }
+        actorName: { type: string }
+        expectedReleaseId: { type: integer, format: int64 }
+        expectedRevision: { type: integer, format: int64 }
+        targetReleaseId: { type: integer, format: int64 }
+        reason: { type: string }
+        status: { enum: [PENDING, SUCCEEDED, FAILED] }
+        errorCode:
+          type: [string, 'null']
+          enum: [ACCESS_REVOKED, VERSION_CONFLICT, RELEASE_UNAVAILABLE, INTEGRITY_FAILED, RECEIPT_MISMATCH, null]
+        createdAt: { type: string, format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
     QualityBatch:
       type: object
       required: [batchId, datasetId, runStatus, releaseId, checkedAt, projectDigest, checks]
@@ -330,8 +532,8 @@ components:
               description: STALE 保留已发布值。日期覆盖不完整优先返回 NOT_READY，区间合计为空。
             staleReason:
               type: [string, 'null']
-              enum: [REFRESH_FAILED, SOURCE_LAG, null]
-              description: 最近一次已结束的更新失败或中断为 REFRESH_FAILED，源截至时间落后超过 90 分钟为 SOURCE_LAG。仅 STALE 时有值。
+              enum: [RELEASE_PINNED, REFRESH_FAILED, SOURCE_LAG, null]
+              description: 仅 STALE 时有值。按优先级依次为固定历史版本、最近一次已结束的更新失败或中断、源截至时间落后超过 90 分钟。
             missingDates:
               type: array
               items: { type: string, format: date }

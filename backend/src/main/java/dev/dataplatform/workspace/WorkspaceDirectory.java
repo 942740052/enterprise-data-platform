@@ -16,12 +16,15 @@ public class WorkspaceDirectory {
     public List<Workspace> list(Jwt identity) {
         return jdbc.sql("""
                         SELECT workspace.slug, workspace.name, workspace.description,
-                               (ops_grant.principal_id IS NOT NULL) AS can_view_pipeline_runs
+                               (ops_grant.principal_id IS NOT NULL) AS can_view_pipeline_runs,
+                               (release_grant.principal_id IS NOT NULL) AS can_manage_releases
                         FROM principal
                         JOIN workspace_member AS member ON member.principal_id = principal.id
                         JOIN workspace ON workspace.id = member.workspace_id
                         LEFT JOIN pipeline_operator AS ops_grant
                           ON ops_grant.principal_id = member.principal_id AND ops_grant.workspace_id = member.workspace_id
+                        LEFT JOIN release_operator AS release_grant
+                          ON release_grant.principal_id = member.principal_id AND release_grant.workspace_id = member.workspace_id
                         WHERE principal.issuer = :issuer AND principal.subject = :subject
                         ORDER BY workspace.slug
                         """)
@@ -31,5 +34,6 @@ public class WorkspaceDirectory {
                 .list();
     }
 
-    public record Workspace(String slug, String name, String description, boolean canViewPipelineRuns) {}
+    public record Workspace(String slug, String name, String description, boolean canViewPipelineRuns,
+                            boolean canManageReleases) {}
 }

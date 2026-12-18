@@ -4,12 +4,14 @@ import { onMounted, ref } from 'vue'
 import MetricDashboard from './MetricDashboard.vue'
 import PipelineHistory from './PipelineHistory.vue'
 import QualityCenter from './QualityCenter.vue'
+import ReleaseCenter from './ReleaseCenter.vue'
 
 interface Workspace {
   slug: string
   name: string
   description: string
   canViewPipelineRuns: boolean
+  canManageReleases: boolean
 }
 
 const identity = new Keycloak({
@@ -21,7 +23,7 @@ const state = ref<'loading' | 'signed-out' | 'ready' | 'failed'>('loading')
 const username = ref('')
 const workspaces = ref<Workspace[]>([])
 const selectedWorkspace = ref<Workspace | null>(null)
-const activePanel = ref<'metrics' | 'runs' | 'quality'>('metrics')
+const activePanel = ref<'metrics' | 'runs' | 'quality' | 'releases'>('metrics')
 const qualityBatch = ref<number | null>(null)
 const home = new URL('/', window.location.origin).href
 
@@ -146,12 +148,16 @@ function openQuality(batchId: number | null = null) {
             <button type="button" :aria-pressed="activePanel === 'metrics'" @click="activePanel = 'metrics'">指标看板</button>
             <button type="button" :aria-pressed="activePanel === 'quality'" @click="openQuality()">质量中心</button>
             <button type="button" :aria-pressed="activePanel === 'runs'" @click="activePanel = 'runs'">批次运维</button>
+            <button v-if="selectedWorkspace.canManageReleases" type="button"
+              :aria-pressed="activePanel === 'releases'" @click="activePanel = 'releases'">发布管理</button>
           </nav>
           <PipelineHistory v-if="activePanel === 'runs' && selectedWorkspace.canViewPipelineRuns"
             :key="selectedWorkspace.slug" :workspace-id="selectedWorkspace.slug" :request="request" @quality="openQuality" />
           <QualityCenter v-else-if="activePanel === 'quality' && selectedWorkspace.canViewPipelineRuns"
             :key="selectedWorkspace.slug + (qualityBatch ?? '')" :workspace-id="selectedWorkspace.slug"
             :batch-id="qualityBatch" :request="request" @all="openQuality()" />
+          <ReleaseCenter v-else-if="activePanel === 'releases' && selectedWorkspace.canManageReleases"
+            :key="selectedWorkspace.slug" :workspace-id="selectedWorkspace.slug" :request="request" @quality="openQuality" />
           <MetricDashboard v-else :key="selectedWorkspace.slug"
             :workspace-id="selectedWorkspace.slug" :request="request" />
         </template>

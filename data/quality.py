@@ -65,8 +65,13 @@ def record(warehouse, run_id, project, model, output, returncode):
 
     # Failed checks remain available even though no release transaction will run.
     with warehouse.transaction(), warehouse.cursor() as cursor:
+        digest = project_digest(project)
+        cursor.execute("""
+            INSERT INTO metrics_pub.quality_contract (project_digest, required_rules)
+            VALUES (%s, %s) ON CONFLICT (project_digest) DO NOTHING
+        """, (digest, sorted(rules)))
         cursor.execute("UPDATE metrics_pub.pipeline_run SET project_digest = %s WHERE id = %s",
-                       (project_digest(project), run_id))
+                       (digest, run_id))
         cursor.executemany("""
             INSERT INTO metrics_pub.quality_result (run_id, rule_code, rule_name, guidance, outcome, failures)
             VALUES (%s, %s, %s, %s, %s, %s)

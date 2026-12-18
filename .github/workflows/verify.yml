@@ -48,12 +48,14 @@ jobs:
         run: |
           docker compose run --rm --no-deps pipeline verify-archive retail
           docker compose run --rm --no-deps pipeline verify-archive techops
-      - name: Verify login and workspace isolation
+      - name: Verify release integrity, lock contention and permission revocation
+        run: docker compose exec -T release-worker python - < tests/verify_release_safety.py
+      - name: Verify login, workspace isolation and rollback recovery
         working-directory: frontend
         run: |
           npm ci
           npx playwright install --with-deps chromium
-          npm run test:smoke
+          TEST_RELEASE_CONTROL=1 npm run test:smoke -- --workers=1
       - name: Collect failure logs
         if: failure()
         run: docker compose --profile pipeline logs --no-color --tail 120
