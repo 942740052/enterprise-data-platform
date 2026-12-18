@@ -1,0 +1,18 @@
+{
+  "valid_trade_snapshot": {
+    "name": "交易字段完整有效",
+    "guidance": "检查支付和退款标识、门店、订单、币种、状态及金额。金额应为正整数分。"
+  },
+  "refund_payment_link": {
+    "name": "成功退款关联成功支付",
+    "guidance": "核对退款引用的支付编号，确认原支付已入仓且状态为成功。"
+  },
+  "refund_within_payment": {
+    "name": "累计退款不超过实付",
+    "guidance": "按支付编号汇总成功退款，排查重复退款或金额单位错误。"
+  },
+  "reconcile_trade_events": {
+    "name": "门店日交易对账",
+    "guidance": "按门店和业务日比对入仓记录与指标模型的实付、退款、净收款及去重订单数。"
+  }
+}

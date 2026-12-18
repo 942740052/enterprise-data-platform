@@ -135,9 +135,51 @@ CREATE TABLE IF NOT EXISTS metrics_pub.ingest_head (
 );
 
 ALTER TABLE metrics_pub.pipeline_run ADD COLUMN IF NOT EXISTS ingest_digest text;
+ALTER TABLE metrics_pub.pipeline_run ADD COLUMN IF NOT EXISTS project_digest text
+    CHECK (project_digest ~ '^[0-9a-f]{64}$');
+
+CREATE TABLE IF NOT EXISTS metrics_pub.quality_result (
+    run_id bigint NOT NULL REFERENCES metrics_pub.pipeline_run (id),
+    rule_code text NOT NULL CHECK (rule_code ~ '^[a-z][a-z0-9_]{0,99}$'),
+    rule_name text NOT NULL,
+    guidance text NOT NULL,
+    outcome text NOT NULL CHECK (outcome IN ('PASS', 'FAIL', 'SKIPPED', 'ERROR')),
+    failures bigint CHECK (failures >= 0),
+    checked_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (run_id, rule_code),
+    CHECK ((outcome IN ('PASS', 'FAIL')) = (failures IS NOT NULL)),
+    CHECK (outcome <> 'PASS' OR failures = 0)
+);
+
+CREATE OR REPLACE VIEW metrics_pub.quality_summary AS
+SELECT run.workspace_slug, run.dataset_slug, run.id AS batch_id, run.status AS run_status,
+       run.release_id, run.project_digest, result.rule_code, result.rule_name,
+       result.guidance, result.outcome, result.failures, result.checked_at
+FROM metrics_pub.quality_result result JOIN metrics_pub.pipeline_run run ON run.id = result.run_id;
 
 CREATE INDEX IF NOT EXISTS pipeline_run_by_workspace
     ON metrics_pub.pipeline_run (workspace_slug, id DESC);
+
+CREATE INDEX IF NOT EXISTS latest_settled_run
+    ON metrics_pub.pipeline_run (workspace_slug, dataset_slug, id DESC) WHERE status <> 'RUNNING';
+
+-- An in-flight retry must not hide the last settled failure. Reading an old
+-- snapshot again doesn't advance the business source's timestamp.
+CREATE OR REPLACE VIEW metrics_pub.release_health AS
+SELECT active.workspace_slug, active.dataset_slug, active.release_id, r.covered_from,
+       r.covered_to, r.data_as_of,
+       CASE
+           WHEN settled.status IN ('FAILED', 'INTERRUPTED') THEN 'REFRESH_FAILED'
+           WHEN r.data_as_of < CURRENT_TIMESTAMP - interval '90 minutes' THEN 'SOURCE_LAG'
+       END AS stale_reason
+FROM metrics_pub.active_release AS active
+JOIN metrics_pub.release r ON r.id = active.release_id
+LEFT JOIN LATERAL (
+    SELECT status FROM metrics_pub.pipeline_run
+    WHERE workspace_slug = active.workspace_slug AND dataset_slug = active.dataset_slug
+      AND status <> 'RUNNING'
+    ORDER BY id DESC LIMIT 1
+) AS settled ON true;
 
 CREATE OR REPLACE VIEW metrics_pub.pipeline_run_summary AS
 SELECT id, workspace_slug, dataset_slug, scheduled_for, attempt, status, phase, started_at,
@@ -150,8 +192,10 @@ SELECT id, workspace_slug, dataset_slug, scheduled_for, attempt, status, phase, 
                WHEN 'publish' THEN 'PUBLISH_FAILED'
            END)
        END AS diagnostic_code,
-       batch.mode AS sync_mode, batch.input_rows, batch.lower_revision::text, batch.upper_revision::text
+       batch.mode AS sync_mode, batch.input_rows, batch.lower_revision::text, batch.upper_revision::text,
+       EXISTS (SELECT 1 FROM metrics_pub.quality_result WHERE run_id = pipeline_run.id) AS has_quality_results
 FROM metrics_pub.pipeline_run
 LEFT JOIN metrics_pub.ingest_batch AS batch USING (workspace_slug, dataset_slug, ingest_digest);
 
-GRANT SELECT ON metrics_pub.pipeline_run_summary TO warehouse_reader;
+GRANT SELECT ON metrics_pub.pipeline_run_summary, metrics_pub.quality_summary,
+    metrics_pub.release_health TO warehouse_reader;

@@ -235,7 +235,7 @@ h3 { font-size: 16px; line-height: 1.4; }
 .metric-table tr:last-child td, .metric-table tbody tr:last-child th { border-bottom: 0; }
 .negative { color: #9e3e34; }
 
-.workspace-panels { display: flex; gap: 8px; margin: 0 0 18px; }
+.workspace-panels { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
 .workspace-panels button {
   padding: 7px 12px;
   border: 1px solid transparent;
@@ -251,6 +251,10 @@ h3 { font-size: 16px; line-height: 1.4; }
   font-weight: 650;
 }
 .pipeline-history { display: grid; gap: 12px; }
+.stale-note { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 11px 15px; border-radius: 9px; background: #fff6e3; border: 1px solid #e9d5af; color: #774525; font-size: 14px; }
+.run-filter { margin-left: auto; }
+.run-quality { border: 0; padding: 0; background: transparent; color: var(--accent-dark); font-weight: 600; margin-left: auto; }
+.run-quality:hover { text-decoration: underline; }
 .run-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .run-entry { padding: 14px 16px; }
 .run-entry h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }

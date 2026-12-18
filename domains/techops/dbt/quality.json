@@ -1,0 +1,14 @@
+{
+  "valid_ticket_snapshot": {
+    "name": "工单字段和状态一致",
+    "guidance": "检查工单、团队标识和状态。已解决工单须有解决时间，未解决工单应留空。"
+  },
+  "ticket_resolution_order": {
+    "name": "解决时间不早于创建时间",
+    "guidance": "核对创建时间、解决时间和时区偏移，修正后重新交付对应创建日分区。"
+  },
+  "reconcile_ticket_events": {
+    "name": "团队日工单对账",
+    "guidance": "按团队和业务日比对创建数、解决数、解决总时长及参与均值计算的工单数。"
+  }
+}

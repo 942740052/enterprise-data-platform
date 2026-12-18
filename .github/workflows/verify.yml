@@ -42,6 +42,8 @@ jobs:
           docker compose run --rm pipeline run techops
       - name: Verify scheduled retry and S3 partition replacement
         run: docker compose run --rm -T --no-deps --entrypoint python pipeline - < tests/verify_techops_pipeline.py
+      - name: Verify release freshness and detect metric drift
+        run: docker compose run --rm -T --no-deps --entrypoint python pipeline - < tests/verify_quality.py
       - name: Rebuild both ODS datasets from raw archives in temporary tables
         run: |
           docker compose run --rm --no-deps pipeline verify-archive retail

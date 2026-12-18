@@ -22,7 +22,11 @@ interface Dataset {
 interface Result {
   releaseId: number | null
   dataAsOf: string | null
-  coverage: { status: 'READY' | 'NOT_READY'; missingDates: string[] }
+  coverage: {
+    status: 'READY' | 'NOT_READY' | 'STALE'
+    missingDates: string[]
+    staleReason: 'REFRESH_FAILED' | 'SOURCE_LAG' | null
+  }
   totals: Record<string, string | number | null> | null
   rows: { bizDate: string; values: Record<string, string | number | null> }[]
 }
@@ -165,6 +169,11 @@ function display(metric: Metric, value?: string | number | null) {
       <template v-if="result">
         <p v-if="result.coverage.status === 'NOT_READY'" class="notice coverage" role="status">
           所选范围有 {{ result.coverage.missingDates.length }} 天尚无已发布数据。区间合计暂不可用。
+        </p>
+        <p v-else-if="result.coverage.status === 'STALE'" class="stale-note" role="status">
+          <strong>数据已过期</strong>
+          <span v-if="result.coverage.staleReason === 'REFRESH_FAILED'">最近一次更新未成功，当前仍显示上次发布的数据。</span>
+          <span v-else>源数据已超过 90 分钟未更新，以下结果截至 {{ localTime.format(new Date(result.dataAsOf!)) }}。</span>
         </p>
         <dl class="metric-summary" aria-label="区间合计">
           <div v-for="metric in dataset.metrics" :key="metric.id" class="panel">

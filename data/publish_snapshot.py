@@ -18,6 +18,7 @@ from psycopg.rows import dict_row
 
 import ingest
 import postgres_source
+import quality
 import replay
 import ticket_source
 from snapshot_errors import InputRejected
@@ -146,22 +147,14 @@ def start_run(warehouse, dataset, scheduled_for):
     ).fetchone()[0]
 
 
-def build(name, dataset):
+def build(name, dataset, warehouse, run_id):
+    project = Path("projects") / name
     with TemporaryDirectory() as output:
-        try:
-            subprocess.run(
-                ["dbt", "build", "--project-dir", f"projects/{name}", "--profiles-dir", ".",
-                 "--target-path", output],
-                check=True, timeout=600, env={**os.environ, "DBT_TARGET_SCHEMA": dataset.schema},
-            )
-        except subprocess.CalledProcessError:
-            try:
-                results = json.loads((Path(output) / "run_results.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                raise InputRejected("BUILD_FAILED", "dbt build failed") from None
-            if any(row["unique_id"].startswith("test.") and row["status"] == "fail" for row in results["results"]):
-                raise InputRejected("DBT_TEST_FAILED", "A dbt quality test rejected the data") from None
-            raise InputRejected("BUILD_FAILED", "dbt build failed") from None
+        result = subprocess.run(
+            ["dbt", "build", "--project-dir", str(project), "--profiles-dir", ".", "--target-path", output],
+            timeout=600, env={**os.environ, "DBT_TARGET_SCHEMA": dataset.schema},
+        )
+        quality.record(warehouse, run_id, project, dataset.model, output, result.returncode)
 
 
 def lock_dataset(warehouse, dataset):
@@ -184,7 +177,7 @@ def run(name, scheduled_for=None, *, resnapshot=False):
         try:
             batch = ingest.extract(warehouse, dataset, run_id, resnapshot)
             print(f"Ingested {batch.mode}: {batch.rows} rows, revisions {batch.lower} -> {batch.upper}")
-            build(name, dataset)
+            build(name, dataset, warehouse, run_id)
             warehouse.execute("UPDATE metrics_pub.pipeline_run SET phase = 'publish' WHERE id = %s", (run_id,))
             release = publish(warehouse, dataset, batch.coverage, run_id)
         except Exception as error:

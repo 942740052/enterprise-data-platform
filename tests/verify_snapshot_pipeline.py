@@ -21,10 +21,15 @@ def source(sql):
     ).stdout.strip()
 
 
-def release_refunds():
+def warehouse(sql):
     return compose(
         "exec", "-T", "postgres", "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
-        "-U", "local_admin", "-d", "warehouse", "-c", """
+        "-U", "local_admin", "-d", "warehouse", "-c", sql,
+    ).stdout.strip()
+
+
+def release_refunds():
+    return warehouse("""
             SELECT active.release_id, event.biz_date, SUM(event.amount_minor)
             FROM metrics_pub.active_release AS active
             JOIN metrics_pub.metric_event AS event ON event.release_id = active.release_id
@@ -33,8 +38,14 @@ def release_refunds():
               AND metric_key = 'refund_amount@1'
             GROUP BY active.release_id, event.biz_date
             ORDER BY event.biz_date
-        """,
-    ).stdout.strip()
+        """)
+
+
+def stale_reason():
+    return warehouse("""
+        SELECT stale_reason FROM metrics_pub.release_health
+        WHERE workspace_slug = 'retail' AND dataset_slug = 'trade_day'
+    """)
 
 
 def publish():
@@ -65,8 +76,19 @@ class SnapshotPublicationTest(unittest.TestCase):
             source("UPDATE trade.refunds SET amount_minor = 900000 WHERE refund_id = 'R1'")
             blocked = publish()
             self.assertNotEqual(blocked.returncode, 0)
-            self.assertRegex(blocked.stdout + blocked.stderr, r"FAIL \d+ valid_trade_snapshot")
+            self.assertRegex(blocked.stdout + blocked.stderr, r"FAIL 1 refund_within_payment")
             self.assertEqual(release_refunds(), original)
+            self.assertEqual(stale_reason(), "REFRESH_FAILED")
+            self.assertEqual(warehouse("""
+                SELECT rule_code, outcome, failures FROM metrics_pub.quality_summary
+                WHERE batch_id = (SELECT max(id) FROM metrics_pub.pipeline_run WHERE workspace_slug = 'retail')
+                ORDER BY rule_code
+            """).splitlines(), [
+                "reconcile_trade_events|SKIPPED|",
+                "refund_payment_link|PASS|0",
+                "refund_within_payment|FAIL|1",
+                "valid_trade_snapshot|PASS|0",
+            ])
 
             source("""
                 BEGIN;
@@ -77,6 +99,7 @@ class SnapshotPublicationTest(unittest.TestCase):
                 COMMIT;
             """)
             self.require_publication()
+            self.assertNotEqual(stale_reason(), "REFRESH_FAILED")
             corrected = release_refunds()
             self.assertRegex(corrected, r"^\d+\|2026-11-03\|3000$")
             self.assertNotEqual(corrected.split("|")[0], original.split("|")[0])

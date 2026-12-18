@@ -18,6 +18,7 @@ interface Run {
   inputRows: number | null
   lowerRevision: string | null
   upperRevision: string | null
+  hasQualityResults: boolean
 }
 
 interface Page {
@@ -29,6 +30,7 @@ const props = defineProps<{
   workspaceId: string
   request: <T>(path: string, init?: RequestInit) => Promise<T>
 }>()
+defineEmits<{ quality: [batchId: number] }>()
 
 const statuses: Record<Status, string> = {
   RUNNING: '运行中', SUCCEEDED: '成功', FAILED: '失败', INTERRUPTED: '中断',
@@ -46,6 +48,7 @@ const diagnostics: Record<string, string> = {
   SOURCE_SCHEMA_INVALID: '字段或时间格式不符合源数据约定。',
   SOURCE_COVERAGE_INVALID: '源记录或模型结果超出了声明的数据覆盖范围。',
   DBT_TEST_FAILED: 'dbt 数据质量规则未通过。上一发布版本仍可查询。',
+  QUALITY_EVIDENCE_INVALID: '必检规则缺失或结果异常。核对项目规则配置和本次检查结果。',
   BUILD_TIMEOUT: '建模或校验超时。核对作业日志和源数据规模。',
   EXTRACT_FAILED: '读取或校验源数据时失败。检查数据源连接及作业日志。',
   BUILD_FAILED: '建模或校验失败。检查 dbt 作业日志。',
@@ -95,18 +98,15 @@ onMounted(() => load())
   <section class="pipeline-history" aria-labelledby="pipeline-heading">
     <div class="board-heading">
       <h2 id="pipeline-heading">批次历史</h2>
-      <button type="button" class="secondary" :disabled="loading" @click="load()">刷新</button>
-    </div>
-
-    <form class="panel metric-filters" @submit.prevent="load()">
-      <label>
+      <label class="chart-metric run-filter">
         运行状态
         <select v-model="status" :disabled="loading" @change="load()">
           <option value="">全部状态</option>
           <option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option>
         </select>
       </label>
-    </form>
+      <button type="button" class="secondary" :disabled="loading" @click="load()">刷新</button>
+    </div>
 
     <p v-if="failed" class="notice" role="alert">暂时无法读取批次历史，请刷新重试。</p>
     <p v-if="loading" class="notice" role="status">正在加载批次…</p>
@@ -131,6 +131,9 @@ onMounted(() => load())
           <span v-if="run.upperRevision !== null">入仓位点
             <template v-if="run.lowerRevision !== null">{{ run.lowerRevision }} → </template>{{ run.upperRevision }}
           </span>
+          <button v-if="run.hasQualityResults" type="button" class="run-quality" @click="$emit('quality', run.batchId)">
+            查看质量报告 <span aria-hidden="true">→</span>
+          </button>
         </div>
         <p v-if="run.diagnosticCode" class="run-diagnostic">
           {{ diagnostics[run.diagnosticCode] ?? '检查此批次的作业日志。' }}

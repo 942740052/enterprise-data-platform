@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: 企业数据中台 API
-  version: 0.3.0
+  version: 0.4.0
 paths:
   /actuator/health:
     get:
@@ -118,6 +118,50 @@ paths:
                   $ref: '#/components/schemas/Workspace'
         "401":
           description: 需要有效的企业身份令牌
+  /api/v1/quality/results:
+    get:
+      operationId: listQualityResults
+      security:
+        - bearerJwt: []
+      parameters:
+        - name: workspaceId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: batchId
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: onlyIssues
+          in: query
+          description: 仅返回含未通过、未执行或检查异常的批次，每个批次仍包含所有规则。
+          schema: { type: boolean, default: false }
+        - name: before
+          in: query
+          description: 上一页返回的 nextBefore
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+      responses:
+        "200":
+          description: 按批次号倒序返回授权工作空间的检查报告。批次在该空间无报告时返回空列表。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batches, nextBefore]
+                properties:
+                  batches:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/QualityBatch'
+                  nextBefore: { type: [integer, 'null'], format: int64 }
+        "400":
+          description: 批次号或分页参数无效
+        "401":
+          description: 需要有效的企业身份令牌
+        "403":
+          description: 需要该工作空间的批次运维权限
   /api/v1/pipeline-runs:
     get:
       operationId: listPipelineRuns
@@ -173,10 +217,35 @@ components:
         name: { type: string }
         description: { type: string }
         canViewPipelineRuns: { type: boolean }
+    QualityBatch:
+      type: object
+      required: [batchId, datasetId, runStatus, releaseId, checkedAt, projectDigest, checks]
+      properties:
+        batchId: { type: integer, format: int64 }
+        datasetId: { type: string }
+        runStatus: { enum: [RUNNING, SUCCEEDED, FAILED, INTERRUPTED] }
+        releaseId: { type: [integer, 'null'], format: int64 }
+        checkedAt: { type: string, format: date-time }
+        projectDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        checks:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [ruleCode, ruleName, guidance, outcome, failures]
+            properties:
+              ruleCode: { type: string }
+              ruleName: { type: string }
+              guidance: { type: string }
+              outcome: { enum: [PASS, FAIL, SKIPPED, ERROR] }
+              failures:
+                type: [integer, 'null']
+                minimum: 0
+                description: 本条规则命中的异常行或分组数。未执行或检查异常时为空。
     PipelineRun:
       type: object
       required: [batchId, datasetId, scheduledFor, attempt, status, phase, startedAt, finishedAt, releaseId, diagnosticCode,
-                 syncMode, inputRows, lowerRevision, upperRevision]
+                 syncMode, inputRows, lowerRevision, upperRevision, hasQualityResults]
       properties:
         batchId: { type: integer, format: int64 }
         datasetId: { type: string }
@@ -188,6 +257,7 @@ components:
         finishedAt: { type: [string, 'null'], format: date-time }
         releaseId: { type: [integer, 'null'], format: int64 }
         diagnosticCode: { type: [string, 'null'] }
+        hasQualityResults: { type: boolean }
         syncMode:
           type: [string, 'null']
           enum: [snapshot, incremental, partition_snapshot, null]
@@ -253,9 +323,15 @@ components:
         dataAsOf: { type: [string, 'null'], format: date-time }
         coverage:
           type: object
-          required: [status, missingDates]
+          required: [status, missingDates, staleReason]
           properties:
-            status: { enum: [READY, NOT_READY] }
+            status:
+              enum: [READY, STALE, NOT_READY]
+              description: STALE 保留已发布值。日期覆盖不完整优先返回 NOT_READY，区间合计为空。
+            staleReason:
+              type: [string, 'null']
+              enum: [REFRESH_FAILED, SOURCE_LAG, null]
+              description: 最近一次已结束的更新失败或中断为 REFRESH_FAILED，源截至时间落后超过 90 分钟为 SOURCE_LAG。仅 STALE 时有值。
             missingDates:
               type: array
               items: { type: string, format: date }

@@ -122,7 +122,9 @@ class MetricService {
             }
         }
 
-        Coverage coverage = new Coverage(missingDates.isEmpty() ? "READY" : "NOT_READY", missingDates);
+        String staleReason = missingDates.isEmpty() ? release.staleReason() : null;
+        String availability = !missingDates.isEmpty() ? "NOT_READY" : staleReason == null ? "READY" : "STALE";
+        Coverage coverage = new Coverage(availability, missingDates, staleReason);
         List<DailyRow> rows = byDay.entrySet().stream()
                 .map(day -> new DailyRow(day.getKey(), day.getValue())).toList();
         return new QueryResult(
@@ -157,10 +159,9 @@ class MetricService {
 
     private Release activeRelease(String workspaceId, String datasetId) {
         return warehouse.sql("""
-                SELECT release.id, release.covered_from, release.covered_to, release.data_as_of
-                FROM metrics_pub.active_release AS active
-                JOIN metrics_pub.release ON release.id = active.release_id
-                WHERE active.workspace_slug = :workspace AND active.dataset_slug = :dataset
+                SELECT release_id AS id, covered_from, covered_to, data_as_of, stale_reason
+                FROM metrics_pub.release_health
+                WHERE workspace_slug = :workspace AND dataset_slug = :dataset
                 """)
                 .param("workspace", workspaceId)
                 .param("dataset", datasetId)
@@ -236,7 +237,7 @@ class MetricService {
                         List<String> scopes, List<MetricInfo> metrics, DateRange defaultRange) {}
     record QueryRequest(String workspaceId, String datasetId, List<String> metrics, DateRange dateRange,
                         List<String> groupBy, Map<String, List<String>> filters) {}
-    record Coverage(String status, List<LocalDate> missingDates) {}
+    record Coverage(String status, List<LocalDate> missingDates, String staleReason) {}
     record DailyRow(LocalDate bizDate, Map<String, Object> values) {}
     record QueryResult(Long releaseId, List<String> metricVersions, OffsetDateTime dataAsOf,
                        Coverage coverage, Map<String, Object> totals, List<DailyRow> rows) {}
@@ -244,7 +245,8 @@ class MetricService {
     private record Dataset(long id, String slug, String name, String scopeDimension,
                            String scopeLabel, List<String> scopes) {}
     private record Definition(String metricId, String name, String unit, String aggregation) {}
-    private record Release(long id, LocalDate coveredFrom, LocalDate coveredTo, OffsetDateTime dataAsOf) {}
+    private record Release(long id, LocalDate coveredFrom, LocalDate coveredTo, OffsetDateTime dataAsOf,
+                           String staleReason) {}
     private record Aggregate(LocalDate bizDate, String metricKey, BigDecimal amountMinor, long entityCount,
                              long valueCount) {}
 }

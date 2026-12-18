@@ -3,6 +3,7 @@ import Keycloak from 'keycloak-js'
 import { onMounted, ref } from 'vue'
 import MetricDashboard from './MetricDashboard.vue'
 import PipelineHistory from './PipelineHistory.vue'
+import QualityCenter from './QualityCenter.vue'
 
 interface Workspace {
   slug: string
@@ -20,7 +21,8 @@ const state = ref<'loading' | 'signed-out' | 'ready' | 'failed'>('loading')
 const username = ref('')
 const workspaces = ref<Workspace[]>([])
 const selectedWorkspace = ref<Workspace | null>(null)
-const activePanel = ref<'metrics' | 'runs'>('metrics')
+const activePanel = ref<'metrics' | 'runs' | 'quality'>('metrics')
+const qualityBatch = ref<number | null>(null)
 const home = new URL('/', window.location.origin).href
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -74,6 +76,11 @@ function refreshPage() {
 function openWorkspace(workspace: Workspace) {
   activePanel.value = 'metrics'
   selectedWorkspace.value = workspace
+}
+
+function openQuality(batchId: number | null = null) {
+  qualityBatch.value = batchId
+  activePanel.value = 'quality'
 }
 </script>
 
@@ -137,10 +144,14 @@ function openWorkspace(workspace: Workspace) {
         <template v-else-if="selectedWorkspace">
           <nav v-if="selectedWorkspace.canViewPipelineRuns" class="workspace-panels" aria-label="工作空间页面">
             <button type="button" :aria-pressed="activePanel === 'metrics'" @click="activePanel = 'metrics'">指标看板</button>
+            <button type="button" :aria-pressed="activePanel === 'quality'" @click="openQuality()">质量中心</button>
             <button type="button" :aria-pressed="activePanel === 'runs'" @click="activePanel = 'runs'">批次运维</button>
           </nav>
           <PipelineHistory v-if="activePanel === 'runs' && selectedWorkspace.canViewPipelineRuns"
-            :key="selectedWorkspace.slug" :workspace-id="selectedWorkspace.slug" :request="request" />
+            :key="selectedWorkspace.slug" :workspace-id="selectedWorkspace.slug" :request="request" @quality="openQuality" />
+          <QualityCenter v-else-if="activePanel === 'quality' && selectedWorkspace.canViewPipelineRuns"
+            :key="selectedWorkspace.slug + (qualityBatch ?? '')" :workspace-id="selectedWorkspace.slug"
+            :batch-id="qualityBatch" :request="request" @all="openQuality()" />
           <MetricDashboard v-else :key="selectedWorkspace.slug"
             :workspace-id="selectedWorkspace.slug" :request="request" />
         </template>

@@ -9,6 +9,7 @@ import unittest
 import ingest
 import ticket_source
 from publish_snapshot import connect_warehouse, run
+from snapshot_errors import InputRejected
 
 
 def active_release(warehouse):
@@ -68,6 +69,25 @@ class TicketPipelineTest(unittest.TestCase):
                 old_csv = ticket_source.read_object(s3, partition["key"], ticket_source.MAX_CSV_BYTES)
                 old_time = b"2026-11-02T12:00:00+08:00"
                 self.assertIn(old_time, old_csv)
+                invalid_csv = old_csv.replace(old_time, b"2026-11-01T08:00:00+08:00")
+                bad_digest = sha256(invalid_csv).hexdigest()
+                bad_key = f'tickets/{partition["date"]}/{bad_digest}.csv'
+                s3.put_object(Bucket=ticket_source.BUCKET, Key=bad_key, Body=invalid_csv, ContentType="text/csv")
+                partition.update(key=bad_key, sha256=bad_digest)
+                upload_manifest(json.dumps(manifest).encode())
+                with self.assertRaises(InputRejected) as blocked:
+                    run("techops")
+                self.assertEqual(blocked.exception.code, "DBT_TEST_FAILED")
+                self.assertEqual(active_release(warehouse), original)
+                self.assertEqual(warehouse.execute("""
+                    SELECT rule_code, outcome, failures FROM metrics_pub.quality_summary
+                    WHERE batch_id = (SELECT max(id) FROM metrics_pub.pipeline_run WHERE workspace_slug = 'techops')
+                    ORDER BY rule_code
+                """).fetchall(), [
+                    ("reconcile_ticket_events", "SKIPPED", None),
+                    ("ticket_resolution_order", "FAIL", 1),
+                    ("valid_ticket_snapshot", "PASS", 0),
+                ])
                 revised = old_csv.replace(old_time, b"2026-11-01T12:00:00+08:00")
                 digest = sha256(revised).hexdigest()
                 key = f'tickets/{partition["date"]}/{digest}.csv'
