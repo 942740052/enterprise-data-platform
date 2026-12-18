@@ -5,7 +5,12 @@
   "timeZone": "Asia/Shanghai",
   "ingestion": {
     "initial": "snapshot",
-    "incremental": "ordered_change_feed"
+    "incremental": "ordered_change_feed",
+    "schema": "trade",
+    "targetSchema": "retail_ods_trade",
+    "coverage": "snapshot_coverage",
+    "head": "feed_head",
+    "changes": "changes"
   },
   "datasets": [
     {

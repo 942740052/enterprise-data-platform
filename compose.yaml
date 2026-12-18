@@ -14,8 +14,8 @@ x-pipeline-runtime: &pipeline-runtime
     AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-local-object-store}
     AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-local-object-store-only}
   depends_on:
-    retail-source:
-      condition: service_healthy
+    retail-feed-init:
+      condition: service_completed_successfully
     warehouse-init:
       condition: service_completed_successfully
     objectstore:
@@ -71,6 +71,21 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
+  retail-feed-init:
+    profiles: [pipeline, schedule]
+    image: postgres:17-alpine
+    environment:
+      PGHOST: retail-source
+      PGDATABASE: retail_source
+      PGUSER: retail_seed
+      PGPASSWORD: local-retail-seed-only
+    entrypoint: [psql, -X, -v, ON_ERROR_STOP=1, -f, /init/retail-feed.sql]
+    volumes:
+      - ./infra/postgres/retail-feed.sql:/init/retail-feed.sql:ro
+    depends_on:
+      retail-source:
+        condition: service_healthy
 
   pipeline:
     <<: *pipeline-runtime

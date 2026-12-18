@@ -175,7 +175,8 @@ components:
         canViewPipelineRuns: { type: boolean }
     PipelineRun:
       type: object
-      required: [batchId, datasetId, scheduledFor, attempt, status, phase, startedAt, finishedAt, releaseId, diagnosticCode]
+      required: [batchId, datasetId, scheduledFor, attempt, status, phase, startedAt, finishedAt, releaseId, diagnosticCode,
+                 syncMode, inputRows, lowerRevision, upperRevision]
       properties:
         batchId: { type: integer, format: int64 }
         datasetId: { type: string }
@@ -187,6 +188,22 @@ components:
         finishedAt: { type: [string, 'null'], format: date-time }
         releaseId: { type: [integer, 'null'], format: int64 }
         diagnosticCode: { type: [string, 'null'] }
+        syncMode:
+          type: [string, 'null']
+          enum: [snapshot, incremental, partition_snapshot, null]
+          description: 入仓完成后可见。旧批次或未完成入仓时为空。
+        inputRows:
+          type: [integer, 'null']
+          minimum: 0
+          description: 快照记录数或变更事件数，含删除事件。
+        lowerRevision:
+          type: [string, 'null']
+          pattern: '^[0-9]+$'
+          description: 增量区间起点，不包含该位点。
+        upperRevision:
+          type: [string, 'null']
+          pattern: '^[0-9]+$'
+          description: 本次入仓已包含的最后位点，与是否通过发布校验独立。
     DateRange:
       type: object
       description: 含起止日期，最多 90 天

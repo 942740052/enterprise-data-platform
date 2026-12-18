@@ -42,7 +42,8 @@ class PipelineRunController {
         }
         List<Run> runs = warehouse.sql("""
                         SELECT id AS batch_id, dataset_slug AS dataset_id, scheduled_for, attempt, status,
-                               phase, started_at, finished_at, release_id, diagnostic_code
+                               phase, started_at, finished_at, release_id, diagnostic_code,
+                               sync_mode, input_rows, lower_revision, upper_revision
                         FROM metrics_pub.pipeline_run_summary
                         WHERE workspace_slug = :workspace AND status = COALESCE(CAST(:status AS text), status)
                           AND id < COALESCE(CAST(:before AS bigint), 9223372036854775807)
@@ -61,7 +62,8 @@ class PipelineRunController {
 
     record Run(long batchId, String datasetId, OffsetDateTime scheduledFor, int attempt, Status status,
                String phase, OffsetDateTime startedAt, OffsetDateTime finishedAt, Long releaseId,
-               String diagnosticCode) {}
+               String diagnosticCode, String syncMode, Long inputRows, String lowerRevision,
+               String upperRevision) {}
 
     record Page(List<Run> runs, Long nextBefore) {}
 }

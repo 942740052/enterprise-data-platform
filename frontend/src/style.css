@@ -261,6 +261,8 @@ h3 { font-size: 16px; line-height: 1.4; }
 .run-status { padding: 3px 8px; border-radius: 6px; background: #edf1f0; color: #334e46; font-size: 13px; font-weight: 650; }
 .run-status[data-status="SUCCEEDED"] { background: var(--accent-pale); color: var(--accent-dark); }
 .run-status[data-status="FAILED"], .run-status[data-status="INTERRUPTED"] { background: #fff2e5; color: #784225; }
+.run-sync { display: flex; flex-wrap: wrap; gap: 6px 18px; border-top: 1px solid var(--border); margin-top: 12px; padding-top: 10px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.run-sync strong { color: var(--accent-dark); }
 .run-diagnostic { margin: 12px 0 0; padding: 8px 10px; border-radius: 7px; background: #fff7ed; color: #784225; font-size: 13px; }
 .run-more { justify-self: start; }
 

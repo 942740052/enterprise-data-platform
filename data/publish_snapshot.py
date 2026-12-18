@@ -10,19 +10,18 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import time
-from typing import Callable
+from types import ModuleType
 
 import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 
+import ingest
+import postgres_source
+import replay
 import ticket_source
 from snapshot_errors import InputRejected
 
-TABLES = {
-    "payments": ("payment_id", "order_id", "store_id", "currency", "status", "event_at", "amount_minor"),
-    "refunds": ("refund_id", "payment_id", "currency", "status", "succeeded_at", "delivered_at", "amount_minor"),
-}
 RETRY_DELAY = timedelta(minutes=1)
 MAX_ATTEMPTS = 3
 
@@ -33,45 +32,12 @@ class Dataset:
     key: str
     schema: str
     model: str
-    extract: Callable
-
-
-def extract(source, warehouse):
-    with source.transaction(), warehouse.transaction():
-        source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        coverage = source.execute(
-            "SELECT covered_from, covered_to, data_as_of FROM trade.snapshot_coverage"
-        ).fetchone()
-        if coverage is None:
-            raise InputRejected("SOURCE_COVERAGE_INVALID", "The source must declare snapshot coverage before publication")
-
-        for table, columns in TABLES.items():
-            column_list = sql.SQL(", ").join(map(sql.Identifier, columns))
-            incoming = sql.Identifier("trade", table)
-            outgoing = sql.Identifier("retail_ods_trade", table)
-            warehouse.execute(sql.SQL("TRUNCATE {}").format(outgoing))
-            read = sql.SQL("COPY {} ({}) TO STDOUT").format(incoming, column_list)
-            write = sql.SQL("COPY {} ({}) FROM STDIN").format(outgoing, column_list)
-            with source.cursor().copy(read) as rows, warehouse.cursor().copy(write) as target:
-                for block in rows:
-                    target.write(block)
-
-    return coverage
-
-
-def extract_retail(warehouse):
-    with psycopg.connect(
-        host=os.environ["SOURCE_HOST"], dbname="retail_source", user="retail_reader",
-        password=os.environ["RETAIL_SOURCE_PASSWORD"], connect_timeout=10,
-        options="-c statement_timeout=60000",
-    ) as source:
-        coverage = extract(source, warehouse)
-    return coverage, coverage[2].isoformat()
+    source: ModuleType
 
 
 DATASETS = {
-    "retail": Dataset("retail", "trade_day", "retail_build_trade", "trade_metric_events", extract_retail),
-    "techops": Dataset("techops", "ticket_day", "techops_build_service_desk", "ticket_metric_events", ticket_source.extract),
+    "retail": Dataset("retail", "trade_day", "retail_build_trade", "trade_metric_events", postgres_source),
+    "techops": Dataset("techops", "ticket_day", "techops_build_service_desk", "ticket_metric_events", ticket_source),
 }
 
 
@@ -198,13 +164,16 @@ def build(name, dataset):
             raise InputRejected("BUILD_FAILED", "dbt build failed") from None
 
 
-def run(name, scheduled_for=None):
+def lock_dataset(warehouse, dataset):
+    return warehouse.execute(
+        "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (f"{dataset.workspace}/{dataset.key}",)
+    ).fetchone()[0]
+
+
+def run(name, scheduled_for=None, *, resnapshot=False):
     dataset = DATASETS[name]
     with connect_warehouse() as warehouse:
-        locked = warehouse.execute(
-            "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (f"{dataset.workspace}/{dataset.key}",)
-        ).fetchone()[0]
-        if not locked:
+        if not lock_dataset(warehouse, dataset):
             if scheduled_for is None:
                 raise RuntimeError(f"{name} already has a running snapshot")
             return
@@ -213,15 +182,11 @@ def run(name, scheduled_for=None):
             return
         print(f"Started {dataset.workspace}/{dataset.key} batch {run_id}")
         try:
-            coverage, reference = dataset.extract(warehouse)
-            print(f"Extracted snapshot covering {coverage[0]} through {coverage[1]}")
-            warehouse.execute(
-                "UPDATE metrics_pub.pipeline_run SET phase = 'build', source_reference = %s WHERE id = %s",
-                (reference, run_id),
-            )
+            batch = ingest.extract(warehouse, dataset, run_id, resnapshot)
+            print(f"Ingested {batch.mode}: {batch.rows} rows, revisions {batch.lower} -> {batch.upper}")
             build(name, dataset)
             warehouse.execute("UPDATE metrics_pub.pipeline_run SET phase = 'publish' WHERE id = %s", (run_id,))
-            release = publish(warehouse, dataset, coverage, run_id)
+            release = publish(warehouse, dataset, batch.coverage, run_id)
         except Exception as error:
             code = error.code if isinstance(error, InputRejected) else None
             if isinstance(error, subprocess.TimeoutExpired):
@@ -261,6 +226,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     manual = commands.add_parser("run")
     manual.add_argument("dataset", choices=DATASETS)
+    manual.add_argument("--resnapshot", action="store_true", help="Rebuild the source baseline before resuming changes")
+    verify = commands.add_parser("verify-archive", help="Replay raw batches into temporary tables and compare with ODS")
+    verify.add_argument("dataset", choices=DATASETS)
     commands.add_parser("schedule")
     commands.add_parser("tick")
     commands.add_parser("seed-techops")
@@ -268,7 +236,13 @@ def main():
     log.add_argument("--limit", type=int, default=10, choices=range(1, 101), metavar="1..100")
     args = parser.parse_args()
     if args.command == "run":
-        run(args.dataset)
+        run(args.dataset, resnapshot=args.resnapshot)
+    elif args.command == "verify-archive":
+        dataset = DATASETS[args.dataset]
+        with connect_warehouse() as warehouse:
+            if not lock_dataset(warehouse, dataset):
+                raise RuntimeError("Dataset is busy")
+            print(json.dumps(replay.verify(warehouse, dataset)))
     elif args.command == "tick":
         return 0 if tick() else 1
     elif args.command == "schedule":

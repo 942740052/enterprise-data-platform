@@ -108,6 +108,34 @@ GRANT SELECT ON metrics_pub.release, metrics_pub.active_release, metrics_pub.met
 
 ALTER TABLE metrics_pub.pipeline_run ADD COLUMN IF NOT EXISTS diagnostic_code text;
 
+CREATE TABLE IF NOT EXISTS metrics_pub.ingest_batch (
+    workspace_slug text NOT NULL,
+    dataset_slug text NOT NULL,
+    ingest_digest text NOT NULL CHECK (ingest_digest ~ '^[0-9a-f]{64}$'),
+    mode text NOT NULL CHECK (mode IN ('snapshot', 'incremental', 'partition_snapshot')),
+    input_rows bigint NOT NULL CHECK (input_rows >= 0),
+    source_epoch uuid,
+    lower_revision bigint CHECK (lower_revision >= 0),
+    upper_revision bigint CHECK (upper_revision >= 0),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (workspace_slug, dataset_slug, ingest_digest),
+    CHECK ((source_epoch IS NULL) = (upper_revision IS NULL)),
+    CHECK ((mode = 'incremental') = (lower_revision IS NOT NULL)),
+    CHECK (mode <> 'incremental' OR
+        (upper_revision IS NOT NULL AND input_rows = upper_revision - lower_revision))
+);
+
+CREATE TABLE IF NOT EXISTS metrics_pub.ingest_head (
+    workspace_slug text NOT NULL,
+    dataset_slug text NOT NULL,
+    ingest_digest text NOT NULL,
+    PRIMARY KEY (workspace_slug, dataset_slug),
+    FOREIGN KEY (workspace_slug, dataset_slug, ingest_digest)
+        REFERENCES metrics_pub.ingest_batch (workspace_slug, dataset_slug, ingest_digest)
+);
+
+ALTER TABLE metrics_pub.pipeline_run ADD COLUMN IF NOT EXISTS ingest_digest text;
+
 CREATE INDEX IF NOT EXISTS pipeline_run_by_workspace
     ON metrics_pub.pipeline_run (workspace_slug, id DESC);
 
@@ -121,7 +149,9 @@ SELECT id, workspace_slug, dataset_slug, scheduled_for, attempt, status, phase, 
                WHEN 'build' THEN 'BUILD_FAILED'
                WHEN 'publish' THEN 'PUBLISH_FAILED'
            END)
-       END AS diagnostic_code
-FROM metrics_pub.pipeline_run;
+       END AS diagnostic_code,
+       batch.mode AS sync_mode, batch.input_rows, batch.lower_revision::text, batch.upper_revision::text
+FROM metrics_pub.pipeline_run
+LEFT JOIN metrics_pub.ingest_batch AS batch USING (workspace_slug, dataset_slug, ingest_digest);
 
 GRANT SELECT ON metrics_pub.pipeline_run_summary TO warehouse_reader;

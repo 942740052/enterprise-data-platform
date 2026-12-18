@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import unittest
 
+import ingest
 import ticket_source
 from publish_snapshot import connect_warehouse, run
 
@@ -22,7 +23,7 @@ def active_release(warehouse):
 class TicketPipelineTest(unittest.TestCase):
     def test_schedule_retry_and_partition_replacement(self):
         slot = datetime.now(timezone.utc)
-        with connect_warehouse() as warehouse, closing(ticket_source.client()) as s3:
+        with connect_warehouse() as warehouse, closing(ingest.client()) as s3:
             original = active_release(warehouse)
             contents = ticket_source.read_object(s3, ticket_source.MANIFEST, 128 * 1024)
             manifest = json.loads(contents)

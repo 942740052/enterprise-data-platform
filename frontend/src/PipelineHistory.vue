@@ -14,6 +14,10 @@ interface Run {
   finishedAt: string | null
   releaseId: number | null
   diagnosticCode: string | null
+  syncMode: 'snapshot' | 'incremental' | 'partition_snapshot' | null
+  inputRows: number | null
+  lowerRevision: string | null
+  upperRevision: string | null
 }
 
 interface Page {
@@ -30,10 +34,14 @@ const statuses: Record<Status, string> = {
   RUNNING: '运行中', SUCCEEDED: '成功', FAILED: '失败', INTERRUPTED: '中断',
 }
 const phases: Record<Run['phase'], string> = { extract: '接入', build: '建模与校验', publish: '发布' }
+const syncModes = { snapshot: '全量快照', incremental: '增量同步', partition_snapshot: '分区快照' }
 const diagnostics: Record<string, string> = {
+  SOURCE_CURSOR_INVALID: '源标识已变更或位点异常。请先核对来源，确认后重新建立全量基线。',
+  SOURCE_FEED_GAP: '变更日志不连续。请恢复缺失记录，或核对来源后重新建立全量基线。',
+  ARCHIVE_CHECKSUM: '原始批次归档校验失败。请检查对象存储中的文件完整性。',
   SOURCE_MANIFEST_INVALID: '文件清单不符合约定。先检查版本、日期与分区。',
   SOURCE_FILE_CHECKSUM: 'CSV 摘要与清单不一致。核对文件内容与 SHA-256。',
-  SOURCE_FILE_ROW_COUNT: 'CSV 行数与清单不一致。核对分区导出和清单行数。',
+  SOURCE_FILE_ROW_COUNT: '文件行数与清单不一致。核对导出内容和清单行数。',
   SOURCE_FILE_SIZE: '源文件超过单对象大小限制，需调整分区导出。',
   SOURCE_SCHEMA_INVALID: '字段或时间格式不符合源数据约定。',
   SOURCE_COVERAGE_INVALID: '源记录或模型结果超出了声明的数据覆盖范围。',
@@ -117,6 +125,13 @@ onMounted(() => load())
           <div><dt>尝试次数</dt><dd>{{ run.attempt }}</dd></div>
           <div><dt>发布版本</dt><dd>{{ run.releaseId ?? '—' }}</dd></div>
         </dl>
+        <div v-if="run.syncMode" class="run-sync">
+          <strong>{{ syncModes[run.syncMode] }}</strong>
+          <span>{{ run.syncMode === 'incremental' ? '变更' : '读取' }} {{ run.inputRows?.toLocaleString('zh-CN') }} 条</span>
+          <span v-if="run.upperRevision !== null">入仓位点
+            <template v-if="run.lowerRevision !== null">{{ run.lowerRevision }} → </template>{{ run.upperRevision }}
+          </span>
+        </div>
         <p v-if="run.diagnosticCode" class="run-diagnostic">
           {{ diagnostics[run.diagnosticCode] ?? '检查此批次的作业日志。' }}
         </p>

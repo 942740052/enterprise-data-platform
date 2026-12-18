@@ -32,6 +32,8 @@ jobs:
             http://localhost:8333/ | grep '<ListAllMyBucketsResult'
       - name: Publish retail snapshot
         run: docker compose run --build --rm pipeline
+      - name: Verify ordered changes, lost workers and checkpoint recovery
+        run: docker compose run --rm -T --no-deps --entrypoint python pipeline - < tests/verify_incremental.py
       - name: Verify snapshot replay, quality and correction
         run: python3 tests/verify_snapshot_pipeline.py
       - name: Publish S3 ticket snapshot
@@ -40,6 +42,10 @@ jobs:
           docker compose run --rm pipeline run techops
       - name: Verify scheduled retry and S3 partition replacement
         run: docker compose run --rm -T --no-deps --entrypoint python pipeline - < tests/verify_techops_pipeline.py
+      - name: Rebuild both ODS datasets from raw archives in temporary tables
+        run: |
+          docker compose run --rm --no-deps pipeline verify-archive retail
+          docker compose run --rm --no-deps pipeline verify-archive techops
       - name: Verify login and workspace isolation
         working-directory: frontend
         run: |

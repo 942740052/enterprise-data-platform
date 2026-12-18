@@ -71,6 +71,11 @@ for (const account of [
     })
 
     if (account.username === 'demo-owner') {
+      await page.getByRole('button', { name: '批次运维' }).click()
+      const latestSync = page.getByLabel('批次列表').getByRole('listitem').first()
+      await expect(latestSync).toContainText('增量同步')
+      await expect(latestSync).toContainText(/入仓位点\s*\d+ → \d+/)
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
       await page.getByRole('button', { name: '返回工作空间' }).click()
       await page.getByRole('listitem').filter({ hasText: '技术运营' }).getByRole('button').click()
       await expect(page.getByLabel('区间合计').locator('dd')).toHaveText(['4', '3', '560.00 分钟'])
@@ -79,8 +84,10 @@ for (const account of [
       await expect(page.getByLabel('区间合计').locator('dd')).toHaveText(['3', '2', '825.00 分钟'])
       await page.getByRole('button', { name: '批次运维' }).click()
       await expect(page.getByRole('heading', { name: '批次历史' })).toBeVisible()
+      await expect(latestSync).toContainText('分区快照')
+      await expect(latestSync).toContainText('读取 4 条')
       await page.getByLabel('运行状态').selectOption('FAILED')
-      await expect(page.getByLabel('批次列表').getByText('CSV 行数与清单不一致。', { exact: false }).first()).toBeVisible()
+      await expect(page.getByLabel('批次列表').getByText('文件行数与清单不一致。', { exact: false }).first()).toBeVisible()
 
       const headers = { authorization: authenticatedQuery.headers().authorization }
       const runEndpoint = '/api/v1/pipeline-runs?workspaceId=techops&limit=1'
@@ -91,15 +98,22 @@ for (const account of [
       expect(firstPage.runs[0].datasetId).toBe('ticket_day')
       expect(firstPage.nextBefore).toBe(firstPage.runs[0].batchId)
       expect(firstPage.runs[0]).not.toHaveProperty('sourceReference')
+      expect(firstPage.runs[0]).not.toHaveProperty('ingestDigest')
+      expect(firstPage.runs[0]).not.toHaveProperty('sourceEpoch')
+      expect(firstPage.runs[0]).toMatchObject({
+        syncMode: 'partition_snapshot', inputRows: 4, lowerRevision: null, upperRevision: null,
+      })
       const second = await page.request.get(`${runEndpoint}&before=${firstPage.nextBefore}`, { headers })
       expect(second.ok()).toBeTruthy()
       expect((await second.json()).runs[0].batchId).toBeLessThan(firstPage.nextBefore)
       expect((await page.request.get('/api/v1/pipeline-runs?workspaceId=unknown', { headers })).status()).toBe(403)
-      const failedBuild = await page.request.get(
-        '/api/v1/pipeline-runs?workspaceId=retail&status=FAILED&limit=1', { headers },
+      const failedBuilds = await page.request.get(
+        '/api/v1/pipeline-runs?workspaceId=retail&status=FAILED', { headers },
       )
-      expect(failedBuild.ok()).toBeTruthy()
-      expect((await failedBuild.json()).runs[0].diagnosticCode).toBe('DBT_TEST_FAILED')
+      expect(failedBuilds.ok()).toBeTruthy()
+      expect((await failedBuilds.json()).runs).toEqual(expect.arrayContaining([
+        expect.objectContaining({ diagnosticCode: 'DBT_TEST_FAILED', syncMode: 'incremental', inputRows: 1 }),
+      ]))
     } else {
       const forbiddenTechops = await page.request.post('/api/v1/metrics/query', {
         headers: { authorization: authenticatedQuery.headers().authorization },

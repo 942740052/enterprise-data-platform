@@ -31,7 +31,14 @@ docker compose run --rm pipeline run retail
 docker compose run --rm pipeline run techops
 ```
 
-也可以用 `demo-owner` 进入工作空间，点击「批次运维」按状态筛选运行记录。页面展示批次号、处理阶段、尝试次数、发布版本和经过筛选的失败诊断。工作空间通过独立的运维授权开放此入口。
+也可以用 `demo-owner` 进入工作空间，点击「批次运维」按状态筛选运行记录。完成入仓的批次会显示同步方式、记录条数和可用的入仓位点。发布版本单独显示，便于区分入仓成功和质量通过。工作空间通过独立的运维授权开放此入口。
+
+零售首次接入使用一致性快照，后续只读取上次入仓位点之后的新增、更新与删除。工单按完整分区清单接入。两个域都把原始批次和清单保留在本地对象存储，可在临时表重建数据并逐行对比当前入仓结果。以下核验使用已有的数仓和对象存储，不连接业务源。请在对应数据集空闲时运行。
+
+```powershell
+docker compose run --rm --no-deps pipeline verify-archive retail
+docker compose run --rm --no-deps pipeline verify-archive techops
+```
 
 ## 项目入口
 
@@ -47,4 +54,4 @@ docker compose run --rm pipeline run techops
 
 先通过 PostgreSQL 接通一个零售主题，从源数据到已发布指标打通一条链路。随后通过 S3 CSV 注册 IT 工单主题，复用已有目录、质量、权限、发布和查询。IT 工单的交付应只增加域配置、模型、指标定义和测试样例。平台改动进入通用组件工单，并通过两域回归验证。
 
-当前交付 PostgreSQL 一致性快照、S3 CSV 清单快照、共同的版本化发布和指标看板，以及 Docker Compose 环境中的小时调度、失败重试和批次历史。后续工单包括 PostgreSQL 增量位点、受控补数与生产编排接入。[调度规则与联动方式](docs/05-系统联动指南.md)
+当前交付 PostgreSQL 一致性快照与有序增量、S3 CSV 清单快照、原始批次归档与重放核验、共同的版本化发布和指标看板，以及 Docker Compose 环境中的小时调度、失败重试和批次历史。后续工单包括受控补数、发布回滚、服务身份与生产编排接入。[调度规则与联动方式](docs/05-系统联动指南.md)
