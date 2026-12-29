@@ -1,0 +1,8 @@
+{
+  "connector": "S3 CSV",
+  "metrics": {
+    "tickets_created@1": {"name": "创建工单数", "unit": "单", "sources": ["tickets"], "definition": "按创建日期统计去重后的工单编号，包含尚未解决的工单。"},
+    "tickets_resolved@1": {"name": "解决工单数", "unit": "单", "sources": ["tickets"], "definition": "按解决日期统计去重后的工单编号，排除没有解决时间的工单。"},
+    "avg_resolution_minutes@1": {"name": "平均解决时长", "unit": "分钟", "sources": ["tickets"], "definition": "按解决日期筛选已解决工单，将从创建到解决的毫秒数取平均后换算为分钟。"}
+  }
+}

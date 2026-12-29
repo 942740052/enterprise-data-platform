@@ -11,6 +11,9 @@ test('keeps workspace data behind authentication', async ({ request }) => {
   expect((await request.get('/api/v1/pipeline-runs?workspaceId=retail')).status()).toBe(401)
   expect((await request.get('/api/v1/quality/results?workspaceId=retail')).status()).toBe(401)
   expect((await request.get('/api/v1/releases?workspaceId=retail')).status()).toBe(401)
+  expect((await request.get('/api/v1/backfills?workspaceId=retail')).status()).toBe(401)
+  expect((await request.get('/api/v1/assets?workspaceId=retail')).status()).toBe(401)
+  expect((await request.get('/api/v1/overview')).status()).toBe(401)
   expect((await request.post('/api/v1/datasets/trade_day/rollback', { data: {} })).status()).toBe(401)
 })
 
@@ -58,7 +61,12 @@ for (const account of [
       await expect(page.getByRole('button', { name: '批次运维' })).toHaveCount(0)
       await expect(page.getByRole('button', { name: '质量中心' })).toHaveCount(0)
       await expect(page.getByRole('button', { name: '发布管理' })).toHaveCount(0)
-      for (const path of ['releases', 'operations']) {
+      await expect(page.getByRole('button', { name: '资产目录' })).toHaveCount(0)
+      await expect(page.getByRole('link', { name: '数据源管理' })).toHaveCount(0)
+      await expect(page.getByRole('link', { name: '任务编排' })).toHaveCount(0)
+      await expect(page.getByRole('link', { name: '监控大屏' })).toHaveCount(0)
+      expect((await page.request.get('/api/v1/overview', { headers: { authorization } })).status()).toBe(403)
+      for (const path of ['releases', 'operations', 'backfills', 'assets', 'overview']) {
         expect((await page.request.get(`/api/v1/${path}?workspaceId=retail`, {
           headers: { authorization },
         })).status()).toBe(403)
@@ -91,6 +99,20 @@ for (const account of [
     })
 
     if (account.username === 'demo-owner') {
+      await page.getByRole('button', { name: '资产目录' }).click()
+      const lineage = page.getByRole('article', { name: '指标血缘' })
+      await expect(lineage).toContainText('trade_metric_events')
+      await expect(lineage).toContainText('refunds')
+      await expect(lineage).toContainText('payments')
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+      await page.setViewportSize({ width: 1440, height: 960 })
+      if (process.env.PREVIEW_DIR) await page.screenshot({ path: process.env.PREVIEW_DIR + '/catalog.jpg', fullPage: true })
+      await page.getByLabel('搜索资产').fill('paid_amount')
+      await expect(lineage).not.toContainText('refunds')
+      await expect(lineage).toContainText('paid_amount@1')
+      await lineage.getByRole('button', { name: /质量报告/ }).click()
+      await expect(page.getByRole('article', { name: '规则检查结果' })).toContainText('4 / 4 项通过')
+      await page.setViewportSize({ width: 390, height: 844 })
       await page.getByRole('button', { name: '批次运维' }).click()
       const latestSync = page.getByLabel('批次列表').getByRole('listitem').first()
       await expect(latestSync).toContainText('增量同步')
@@ -112,6 +134,10 @@ for (const account of [
       await page.getByRole('combobox', { name: '团队', exact: true }).selectOption('X')
       await page.getByRole('button', { name: '查询' }).click()
       await expect(page.getByLabel('区间合计').locator('dd')).toHaveText(['3', '2', '825.00 分钟'])
+      await page.getByRole('button', { name: '资产目录' }).click()
+      await expect(lineage).toContainText('ticket_metric_events')
+      await expect(lineage).toContainText('平均解决时长')
+      await expect(lineage).not.toContainText('payments')
       await page.getByRole('button', { name: '质量中心' }).click()
       await expect(report).toContainText('3 / 3 项通过')
       await page.getByLabel('仅看异常').check()

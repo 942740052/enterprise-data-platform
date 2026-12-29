@@ -26,6 +26,21 @@ interface Operation {
   errorCode: string | null
   createdAt: string
 }
+interface Backfill {
+  id: string
+  datasetId: string
+  expectedReleaseId: number
+  dateFrom: string
+  dateTo: string
+  reason: string
+  requesterName: string
+  reviewerName: string | null
+  createdAt: string
+  status: 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'SUCCEEDED' | 'FAILED'
+  canReview: boolean
+  batchId: number | null
+  errorCode: string | null
+}
 interface Page {
   releases: Release[]
   nextBefore: number | null
@@ -39,6 +54,12 @@ defineEmits<{ quality: [batchId: number] }>()
 const releases = ref<Release[]>([])
 const nextBefore = ref<number | null>(null)
 const operations = ref<Operation[]>([])
+const backfills = ref<Backfill[]>([])
+const repairing = ref(false)
+const dateFrom = ref('')
+const dateTo = ref('')
+const reviewError = ref('')
+const repairStatuses = { SUBMITTED: '待复核', APPROVED: '已批准，等待结果', REJECTED: '已驳回', SUCCEEDED: '补数完成', FAILED: '补数失败' }
 const selected = ref<Release | null>(null)
 const dialog = ref<HTMLDialogElement>()
 const reason = ref('')
@@ -48,6 +69,8 @@ const failed = ref(false)
 const submitError = ref('')
 const statuses = { PENDING: '等待执行', SUCCEEDED: '已完成', FAILED: '执行失败' }
 const errors: Record<string, string> = {
+  OUTSIDE_RANGE: '覆盖日期或申请范围外的数据有变化，请核对源数据和申请日期。',
+  INTERRUPTED: '执行中断，核对批次后可重新申请。',
   VERSION_CONFLICT: '当前版本已变化，请刷新后重新核对。',
   RELEASE_UNAVAILABLE: '版本缺少有效的质量报告。',
   INTEGRITY_FAILED: '历史版本内容与发布摘要不符，请检查数仓。',
@@ -72,11 +95,13 @@ async function load(append = false) {
   try {
     // A completed operation implies its warehouse transaction has already committed.
     const history = await props.request<Operation[]>(`/api/v1/operations?${workspace}`)
+    backfills.value = await props.request<Backfill[]>(`/api/v1/backfills?${workspace}`)
     const page = await props.request<Page>(`/api/v1/releases?${params}`)
     releases.value = append ? releases.value.concat(page.releases) : page.releases
     nextBefore.value = page.nextBefore
     operations.value = history
-    if (!disposed && history.some(row => row.status === 'PENDING')) {
+    if (!disposed && (history.some(row => row.status === 'PENDING') ||
+      backfills.value.some(row => row.status === 'APPROVED' || row.status === 'SUBMITTED'))) {
       timer = window.setTimeout(() => load(), 2000)
     }
   } catch {
@@ -86,7 +111,24 @@ async function load(append = false) {
   }
 }
 
-function open(row: Release) {
+async function review(item: Backfill, decision: 'approve' | 'reject') {
+  if (submitting.value) return
+  submitting.value = true
+  reviewError.value = ''
+  try {
+    await props.request(`/api/v1/backfills/${item.id}/${decision}?workspaceId=${encodeURIComponent(props.workspaceId)}`, { method: 'POST' })
+    await load()
+  } catch {
+    reviewError.value = '未能确认复核结果，请刷新查看最新状态。'
+  } finally {
+    submitting.value = false
+  }
+}
+
+function open(row: Release, backfill = false) {
+  repairing.value = backfill
+  dateFrom.value = row.coveredFrom
+  dateTo.value = row.coveredTo
   selected.value = row
   submitError.value = ''
   reason.value = ''
@@ -98,7 +140,7 @@ async function submit() {
   const row = selected.value
   if (!row || !reason.value.trim() || submitting.value || loading.value) return
   window.clearTimeout(timer)
-  const action = row.resumeReleaseId === null ? 'rollback' : 'resume'
+  const action = repairing.value ? 'backfills' : row.resumeReleaseId === null ? 'rollback' : 'resume'
   submitting.value = true
   submitError.value = ''
   try {
@@ -107,7 +149,8 @@ async function submit() {
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       body: JSON.stringify({
         workspaceId: props.workspaceId, expectedReleaseId: row.activeReleaseId,
-        expectedRevision: row.revision, targetReleaseId: row.releaseId, reason: reason.value.trim(),
+        expectedRevision: row.revision, reason: reason.value.trim(),
+        ...(repairing.value ? { dateFrom: dateFrom.value, dateTo: dateTo.value } : { targetReleaseId: row.releaseId }),
       }),
     })
     dialog.value?.close()
@@ -153,6 +196,9 @@ onUnmounted(() => { disposed = true; window.clearTimeout(timer) })
           <small>最近发布 {{ format.format(new Date(row.finishedAt)) }}</small>
         </div>
         <div>
+          <button v-if="row.releaseId === row.activeReleaseId && row.resumeReleaseId === null"
+            class="secondary" type="button" :disabled="failed || submitting || loading"
+            @click="open(row, true)">申请补数</button>
           <button v-if="row.releaseId !== row.activeReleaseId && (row.resumeReleaseId === null || row.resumeReleaseId === row.releaseId)"
             type="button" class="secondary"
             :disabled="failed || loading || submitting || operations.some(op => op.datasetId === row.datasetId && op.status === 'PENDING')"
@@ -163,6 +209,27 @@ onUnmounted(() => { disposed = true; window.clearTimeout(timer) })
     <button v-if="nextBefore !== null" type="button" class="secondary run-more" :disabled="loading" @click="load(true)">
       加载更多版本
     </button>
+    <h3>补数申请</h3>
+    <p v-if="reviewError" role="alert" class="run-diagnostic">{{ reviewError }}</p>
+    <p v-if="!backfills.length && !loading && !failed" class="notice">暂无补数申请。提交后需另一位发布管理员复核。</p>
+    <ol v-if="backfills.length" class="panel history" aria-label="补数记录">
+      <li v-for="item in backfills" :key="item.id">
+        <div class="panel-heading">
+          <strong>{{ item.datasetId }} · 版本 {{ item.expectedReleaseId }} · {{ item.dateFrom }} 至 {{ item.dateTo }}</strong>
+          <span class="run-status" :data-status="item.status">{{ repairStatuses[item.status] }}</span>
+        </div>
+        <p>{{ item.reason }}</p>
+        <small>{{ item.requesterName }} 申请 · {{ format.format(new Date(item.createdAt)) }}
+          <template v-if="item.reviewerName"> · {{ item.reviewerName }} 复核</template>
+        </small>
+        <p v-if="item.batchId">批次 #{{ item.batchId }}</p>
+        <p v-if="item.errorCode" class="run-diagnostic">{{ errors[item.errorCode] ?? item.errorCode }}</p>
+        <div v-if="item.canReview" class="actions">
+          <button class="secondary" :disabled="submitting || loading || failed" @click="review(item, 'reject')">驳回</button>
+          <button class="primary" :disabled="submitting || loading || failed" @click="review(item, 'approve')">批准补数</button>
+        </div>
+      </li>
+    </ol>
     <h3>最近操作</h3>
     <p v-if="!operations.length && !loading && !failed" class="notice">还没有回滚或恢复操作。</p>
     <ol v-else-if="operations.length" class="panel history" aria-label="操作记录" aria-live="polite">
@@ -178,6 +245,14 @@ onUnmounted(() => { disposed = true; window.clearTimeout(timer) })
     </ol>
     <dialog ref="dialog" aria-labelledby="confirm-title" @cancel="submitting && $event.preventDefault()">
       <form v-if="selected" @submit.prevent="submit">
+        <template v-if="repairing">
+          <h2 id="confirm-title">申请补数</h2>
+          <strong>{{ selected.datasetId }} · 版本 {{ selected.activeReleaseId }}</strong>
+          <p>复核通过后将读取最新来源并重算。若覆盖日期或所选日期外的指标变化，本次补数不会发布。</p>
+          <label>开始日期<input v-model="dateFrom" type="date" :min="selected.coveredFrom" :max="selected.coveredTo" required></label>
+          <label>结束日期<input v-model="dateTo" type="date" :min="dateFrom" :max="selected.coveredTo" required></label>
+        </template>
+        <template v-else>
         <h2 id="confirm-title">{{ selected.resumeReleaseId === null ? '确认回滚' : '确认恢复发布' }}</h2>
         <strong>{{ selected.datasetId }} · 版本 {{ selected.activeReleaseId }} → {{ selected.releaseId }}</strong>
         <p>目标版本覆盖 {{ selected.coveredFrom }} 至 {{ selected.coveredTo }}<br>
@@ -185,6 +260,7 @@ onUnmounted(() => { disposed = true; window.clearTimeout(timer) })
         <p>{{ selected.resumeReleaseId === null
           ? '所有使用此数据集的看板和接口将切换到历史版本。定时和手动更新会暂停，直到恢复发布。'
           : '将切回回滚前的版本，并允许后续批次继续更新。' }}</p>
+        </template>
         <label>操作原因
           <textarea v-model="reason" required maxlength="500" rows="3" :disabled="submitting" placeholder="填写问题现象或关联工单号"></textarea>
         </label>
@@ -216,7 +292,7 @@ dialog { width: min(440px, 94vw); border: 0; border-radius: 16px; color: inherit
 dialog::backdrop { background: #132d286b; }
 dialog p { color: var(--muted); font-size: 14px; }
 label { display: grid; gap: 6px; font-size: 14px; }
-textarea { font: inherit; resize: vertical; border: 1px solid #b2c8c0; border-radius: 8px; padding: 10px; min-width: 0; }
+input, textarea { font: inherit; resize: vertical; border: 1px solid #b2c8c0; border-radius: 8px; padding: 10px; min-width: 0; }
 .actions { display: flex; gap: 10px; justify-content: end; }
 @media (max-width: 1150px) {
   .versions li { grid-template-columns: repeat(2, minmax(0, 1fr)); }

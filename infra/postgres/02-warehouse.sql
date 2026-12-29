@@ -129,6 +129,9 @@ GRANT USAGE ON SCHEMA metrics_pub TO warehouse_reader;
 GRANT SELECT ON metrics_pub.release, metrics_pub.active_release, metrics_pub.metric_event TO warehouse_reader;
 
 ALTER TABLE metrics_pub.pipeline_run ADD COLUMN IF NOT EXISTS diagnostic_code text;
+ALTER TABLE metrics_pub.pipeline_run ADD COLUMN IF NOT EXISTS backfill_id uuid;
+CREATE UNIQUE INDEX IF NOT EXISTS one_run_per_backfill ON metrics_pub.pipeline_run(backfill_id)
+    WHERE backfill_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS metrics_pub.ingest_batch (
     workspace_slug text NOT NULL,
@@ -194,6 +197,19 @@ CREATE TABLE IF NOT EXISTS metrics_pub.quality_contract (
     required_rules text[] NOT NULL CHECK (cardinality(required_rules) > 0)
 );
 
+CREATE TABLE IF NOT EXISTS metrics_pub.metric_lineage (
+    run_id bigint NOT NULL REFERENCES metrics_pub.pipeline_run (id),
+    metric_id text NOT NULL,
+    metric_name text NOT NULL,
+    unit text NOT NULL,
+    definition text NOT NULL,
+    connector text NOT NULL,
+    model_name text NOT NULL,
+    source_table text NOT NULL,
+    PRIMARY KEY (run_id, metric_id, source_table)
+);
+GRANT SELECT ON metrics_pub.metric_lineage TO warehouse_reader;
+
 CREATE OR REPLACE VIEW metrics_pub.release_candidate AS
 SELECT r.workspace_slug, r.dataset_slug, r.id AS release_id, r.covered_from, r.covered_to,
        r.data_as_of, evidence.id AS batch_id, evidence.finished_at, evidence.project_digest
@@ -245,9 +261,58 @@ SELECT id, workspace_slug, dataset_slug, scheduled_for, attempt, status, phase, 
            END)
        END AS diagnostic_code,
        batch.mode AS sync_mode, batch.input_rows, batch.lower_revision::text, batch.upper_revision::text,
-       EXISTS (SELECT 1 FROM metrics_pub.quality_result WHERE run_id = pipeline_run.id) AS has_quality_results
+       EXISTS (SELECT 1 FROM metrics_pub.quality_result WHERE run_id = pipeline_run.id) AS has_quality_results,
+       backfill_id
 FROM metrics_pub.pipeline_run
 LEFT JOIN metrics_pub.ingest_batch AS batch USING (workspace_slug, dataset_slug, ingest_digest);
 
 GRANT SELECT ON metrics_pub.pipeline_run_summary, metrics_pub.quality_summary,
     metrics_pub.release_health TO warehouse_reader;
+
+CREATE TABLE IF NOT EXISTS metrics_pub.flow_event (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    run_id bigint NOT NULL REFERENCES metrics_pub.pipeline_run(id) ON DELETE CASCADE,
+    at_time timestamptz NOT NULL DEFAULT clock_timestamp(),
+    revision bigint NOT NULL,
+    node_name text NOT NULL,
+    kind text NOT NULL,
+    actual bigint,
+    threshold bigint,
+    passed boolean NOT NULL
+);
+CREATE INDEX IF NOT EXISTS flow_events_by_batch ON metrics_pub.flow_event(run_id,id);
+GRANT SELECT ON metrics_pub.flow_event TO warehouse_reader;
+
+CREATE SCHEMA IF NOT EXISTS intake_stage;
+CREATE TABLE IF NOT EXISTS intake_stage.receipt (
+    request_key uuid PRIMARY KEY,
+    row_count bigint NOT NULL
+);
+
+-- Shared, invoker-rights parser for preview and execution. Never run submitted text.
+CREATE OR REPLACE FUNCTION metrics_pub.flow_scalar(batch bigint, statement_text text)
+RETURNS bigint LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    stmt text;
+    predicate text[];
+    value bigint;
+BEGIN
+    IF length(statement_text)>500 THEN RETURN NULL; END IF;
+    stmt := regexp_replace(upper(btrim(regexp_replace(statement_text, '\s+', ' ', 'g'))), ' *;$', '');
+    predicate := regexp_match(stmt,
+        $rx$^SELECT COUNT *\( *\* *\) FROM QUALITY_RESULTS(?: WHERE OUTCOME *(=|<>) *'(PASS|FAIL|ERROR|SKIPPED)')?\Z$rx$);
+    IF predicate IS NOT NULL THEN
+        SELECT count(*) INTO value FROM metrics_pub.quality_summary
+        WHERE batch_id=batch AND (predicate[1] IS NULL
+            OR (predicate[1]='=' AND outcome=predicate[2])
+            OR (predicate[1]='<>' AND outcome<>predicate[2]));
+    ELSIF stmt ~ '^SELECT SUM *\( *FAILURES *\) FROM QUALITY_RESULTS$' THEN
+        SELECT coalesce(sum(failures),0) INTO value FROM metrics_pub.quality_summary WHERE batch_id=batch;
+    ELSIF stmt ~ '^SELECT COUNT *\( *DISTINCT METRIC_ID *\) FROM METRIC_LINEAGE$' THEN
+        SELECT count(DISTINCT metric_id) INTO value FROM metrics_pub.metric_lineage WHERE run_id=batch;
+    ELSIF stmt ~ '^SELECT COUNT *\( *DISTINCT SOURCE_TABLE *\) FROM METRIC_LINEAGE$' THEN
+        SELECT count(DISTINCT source_table) INTO value FROM metrics_pub.metric_lineage WHERE run_id=batch;
+    END IF;
+    RETURN value;
+END
+$$;

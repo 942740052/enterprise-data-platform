@@ -5,7 +5,7 @@ x-pipeline-runtime: &pipeline-runtime
   build:
     context: .
     dockerfile: data/Dockerfile
-  environment:
+  environment: &pipeline-env
     SOURCE_HOST: retail-source
     RETAIL_SOURCE_PASSWORD: ${RETAIL_SOURCE_PASSWORD:-local-retail-reader-only}
     WAREHOUSE_HOST: postgres
@@ -56,7 +56,6 @@ services:
         condition: service_healthy
 
   retail-source:
-    profiles: [pipeline, schedule]
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: retail_seed
@@ -74,7 +73,6 @@ services:
       retries: 20
 
   retail-feed-init:
-    profiles: [pipeline, schedule]
     image: postgres:17-alpine
     environment:
       PGHOST: retail-source
@@ -91,6 +89,23 @@ services:
   pipeline:
     <<: *pipeline-runtime
     profiles: [pipeline]
+
+  backfill-worker:
+    <<: *pipeline-runtime
+    entrypoint: [python, -u, backfill.py]
+    command: []
+    environment:
+      <<: *pipeline-env
+      PLATFORM_HOST: postgres
+      RELEASE_WORKER_PASSWORD: ${RELEASE_WORKER_PASSWORD:-local-release-worker-only}
+    depends_on:
+      backend:
+        condition: service_healthy
+      retail-feed-init:
+        condition: service_completed_successfully
+      objectstore:
+        condition: service_started
+    restart: unless-stopped
 
   scheduler:
     <<: *pipeline-runtime
@@ -109,14 +124,52 @@ services:
     volumes:
       - object-data:/data
 
+  report-credential:
+    image: node:24-alpine
+    command:
+      - node
+      - -e
+      - |
+        const fs = require('node:fs')
+        const path = '/run/report/client-secret'
+        if (!fs.existsSync(path)) {
+          const secret = require('node:crypto').randomBytes(32).toString('hex')
+          fs.writeFileSync(path + '.tmp', secret, {mode: 0o400})
+          fs.chownSync(path + '.tmp', 1000, 1000)
+          fs.renameSync(path + '.tmp', path)
+        }
+    volumes:
+      - report-credential:/run/report
+
+  retail-report:
+    profiles: [report]
+    image: node:24-alpine
+    user: "1000:1000"
+    entrypoint: [node, /app/retail-report.mjs]
+    volumes:
+      - report-credential:/run/report:ro
+      - ./examples/retail-report.mjs:/app/retail-report.mjs:ro
+    depends_on:
+      frontend:
+        condition: service_started
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.6.3
-    command: [start-dev, --import-realm]
+    entrypoint: [/bin/bash, -ec]
+    command:
+      - |
+        RETAIL_REPORT_SECRET="$$(</run/report/client-secret)"
+        export RETAIL_REPORT_SECRET
+        exec /opt/keycloak/bin/kc.sh start-dev --import-realm
+    depends_on:
+      report-credential:
+        condition: service_completed_successfully
     environment:
       KC_HTTP_RELATIVE_PATH: /auth
       KC_HOSTNAME: http://localhost:${APP_PORT:-5173}/auth
       FRONTEND_ORIGIN: http://localhost:${APP_PORT:-5173}
     volumes:
+      - report-credential:/run/report:ro
       - ./infra/keycloak/platform-realm.json:/opt/keycloak/data/import/platform-realm.json:ro
       - ./infra/keycloak/themes/platform:/opt/keycloak/themes/platform:ro
     healthcheck:
@@ -137,6 +190,7 @@ services:
       PLATFORM_WAREHOUSE_URL: jdbc:postgresql://postgres:5432/warehouse
       PLATFORM_WAREHOUSE_USERNAME: warehouse_reader
       PLATFORM_WAREHOUSE_PASSWORD: ${WAREHOUSE_READER_PASSWORD:-local-warehouse-reader-only}
+      RETAIL_SOURCE_PASSWORD: ${RETAIL_SOURCE_PASSWORD:-local-retail-reader-only}
       OIDC_ISSUER: http://localhost:${APP_PORT:-5173}/auth/realms/platform
       OIDC_JWKS_URI: http://keycloak:8080/auth/realms/platform/protocol/openid-connect/certs
     depends_on:
@@ -176,6 +230,7 @@ services:
       - "127.0.0.1:${APP_PORT:-5173}:80"
 
 volumes:
+  report-credential:
   postgres-data:
   object-data:
   retail-source-data:

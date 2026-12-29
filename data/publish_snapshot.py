@@ -1,6 +1,7 @@
 """Run and publish versioned snapshots, manually or on an hourly schedule."""
 
 import argparse
+from graphlib import TopologicalSorter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -50,7 +51,7 @@ def connect_warehouse():
     )
 
 
-def publish(warehouse, dataset, coverage, run_id):
+def publish(warehouse, dataset, coverage, run_id, guard=None):
     covered_from, covered_to, data_as_of = coverage
     select_events = sql.SQL("""
         SELECT metric_key, event_key, biz_date, scope_key, amount_minor, entity_key
@@ -58,6 +59,8 @@ def publish(warehouse, dataset, coverage, run_id):
     """).format(sql.Identifier(dataset.schema, dataset.model))
     with warehouse.transaction():
         warehouse.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        if guard:
+            guard(coverage, select_events)
         digest = release_digest(warehouse, coverage, select_events)
         release = warehouse.execute(
             """
@@ -110,7 +113,7 @@ def publish(warehouse, dataset, coverage, run_id):
     return release[0]
 
 
-def start_run(warehouse, dataset, scheduled_for):
+def start_run(warehouse, dataset, scheduled_for, backfill_id=None):
     ids = (dataset.workspace, dataset.key)
     # An acquired dataset lock proves that a previous RUNNING attempt lost its worker.
     warehouse.execute(
@@ -139,10 +142,10 @@ def start_run(warehouse, dataset, scheduled_for):
     return warehouse.execute(
         """
         INSERT INTO metrics_pub.pipeline_run
-            (workspace_slug, dataset_slug, scheduled_for, attempt, status, phase)
-        VALUES (%s, %s, %s, %s, 'RUNNING', 'extract') RETURNING id
+            (workspace_slug, dataset_slug, scheduled_for, attempt, backfill_id, status, phase)
+        VALUES (%s, %s, %s, %s, %s, 'RUNNING', 'extract') RETURNING id
         """,
-        (*ids, scheduled_for, attempt),
+        (*ids, scheduled_for, attempt, backfill_id),
     ).fetchone()[0]
 
 
@@ -162,6 +165,36 @@ def lock_dataset(warehouse, dataset):
     ).fetchone()[0]
 
 
+def flow_config(dataset):
+    with psycopg.connect(
+        host=os.environ["WAREHOUSE_HOST"], dbname="platform", user="warehouse_writer",
+        password=os.environ["DBT_ENV_SECRET_WAREHOUSE_PASSWORD"], connect_timeout=5,
+    ) as platform:
+        row = platform.execute(
+            "SELECT hours, plan, revision FROM flow_schedule WHERE workspace=%s AND dataset=%s",
+            (dataset.workspace, dataset.key),
+        ).fetchone()
+    return row or (1, None, 0)
+
+
+def schedule_due(dataset, hour, config=None):
+    hours = (config or flow_config(dataset))[0]
+    return hours > 0 and (hour.hour + 8) % 24 % hours == 0
+
+
+def ordered_nodes(plan):
+    gates = plan["gates"] if plan else []
+    parents = {0: set(), 1: {0}, 2: {1}}
+    for index in range(3, 3 + len(gates)):
+        parents[index] = set()
+    for link in plan["links"] if plan else []:
+        parents[link["target"]].add(link["source"])
+    order = list(TopologicalSorter(parents).static_order())
+    if order[0] != 0 or order[-1] != 2:
+        raise InputRejected("INVALID_PLAN", "Missing input or publication dependency")
+    return [None if i == 1 else gates[i - 3] for i in order[1:-1]]
+
+
 def run(name, scheduled_for=None, *, resnapshot=False):
     dataset = DATASETS[name]
     with connect_warehouse() as warehouse:
@@ -176,29 +209,62 @@ def run(name, scheduled_for=None, *, resnapshot=False):
             if scheduled_for is None:
                 raise InputRejected("RELEASE_PINNED", "Resume publication before running this dataset")
             return
+        config = flow_config(dataset)
+        if scheduled_for is not None and not schedule_due(dataset, scheduled_for, config):
+            return
         run_id = start_run(warehouse, dataset, scheduled_for)
         if run_id is None:
             return
-        print(f"Started {dataset.workspace}/{dataset.key} batch {run_id}")
-        try:
-            batch = ingest.extract(warehouse, dataset, run_id, resnapshot)
-            print(f"Ingested {batch.mode}: {batch.rows} rows, revisions {batch.lower} -> {batch.upper}")
-            build(name, dataset, warehouse, run_id)
-            warehouse.execute("UPDATE metrics_pub.pipeline_run SET phase = 'publish' WHERE id = %s", (run_id,))
-            release = publish(warehouse, dataset, batch.coverage, run_id)
-        except Exception as error:
-            code = error.code if isinstance(error, InputRejected) else None
-            if isinstance(error, subprocess.TimeoutExpired):
-                code = "BUILD_TIMEOUT"
-            warehouse.execute(
-                """
-                UPDATE metrics_pub.pipeline_run SET status = 'FAILED', finished_at = clock_timestamp(),
-                    error_kind = %s, diagnostic_code = %s WHERE id = %s AND status = 'RUNNING'
-                """,
-                (type(error).__name__, code, run_id),
-            )
-            raise
-        print(f"Published {dataset.workspace}/{dataset.key} release {release} (batch {run_id})")
+        execute_run(name, dataset, warehouse, run_id, resnapshot, config=config)
+
+
+def execute_run(name, dataset, warehouse, run_id, resnapshot=False, guard=None, config=None):
+    print(f"Started {dataset.workspace}/{dataset.key} batch {run_id}")
+    def record(label, kind, actual=None, threshold=None, passed=True):
+        warehouse.execute("""
+            INSERT INTO metrics_pub.flow_event(run_id,revision,node_name,kind,actual,threshold,passed)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)
+        """, (run_id, revision, label, kind, actual, threshold, passed))
+
+    try:
+        _, plan, revision = config or flow_config(dataset)
+        nodes = ordered_nodes(plan)
+        batch = ingest.extract(warehouse, dataset, run_id, resnapshot)
+        print(f"Ingested {batch.mode}: {batch.rows} rows, revisions {batch.lower} -> {batch.upper}")
+        record("数据接入", "EXTRACT", batch.rows)
+        for gate in nodes:
+            if gate is None:
+                build(name, dataset, warehouse, run_id)
+                record("清洗与校验", "BUILD")
+                continue
+            kind, threshold = gate["kind"], gate["threshold"]
+            if kind in ("SQL_MIN", "SQL_MAX"):
+                actual = warehouse.execute("SELECT metrics_pub.flow_scalar(%s,%s)",
+                                           (run_id, gate["sql"])).fetchone()[0]
+                if actual is None:
+                    raise InputRejected("INVALID_PLAN", "Unsupported SQL check")
+            else:
+                actual = {"MIN_ROWS": batch.rows, "MAX_ROWS": batch.rows,
+                          "MIN_DAYS": (batch.coverage[1] - batch.coverage[0]).days + 1}[kind]
+            passed = actual <= threshold if kind in ("MAX_ROWS", "SQL_MAX") else actual >= threshold
+            record(gate["name"], kind, actual, threshold, passed)
+            if not passed:
+                raise InputRejected("FLOW_GATE_FAILED", "Custom input check failed")
+        warehouse.execute("UPDATE metrics_pub.pipeline_run SET phase = 'publish' WHERE id = %s", (run_id,))
+        release = publish(warehouse, dataset, batch.coverage, run_id, guard)
+    except Exception as error:
+        code = error.code if isinstance(error, InputRejected) else None
+        if isinstance(error, subprocess.TimeoutExpired):
+            code = "BUILD_TIMEOUT"
+        warehouse.execute(
+            """
+            UPDATE metrics_pub.pipeline_run SET status = 'FAILED', finished_at = clock_timestamp(),
+                error_kind = %s, diagnostic_code = %s WHERE id = %s AND status = 'RUNNING'
+            """,
+            (type(error).__name__, code, run_id),
+        )
+        raise
+    print(f"Published {dataset.workspace}/{dataset.key} release {release} (batch {run_id})")
 
 
 def tick():

@@ -11,7 +11,11 @@ permissions:
 jobs:
   smoke:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: platform-sql-acceptance
+      APP_PORT: "5198"
+      APP_URL: http://localhost:5198
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -24,7 +28,7 @@ jobs:
       - name: Start platform
         run: docker compose up --build --detach --wait --wait-timeout 180
       - name: Wait for login discovery
-        run: curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors http://localhost:5173/auth/realms/platform/.well-known/openid-configuration >/dev/null
+        run: curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors "$APP_URL/auth/realms/platform/.well-known/openid-configuration" >/dev/null
       - name: Verify object storage
         run: |
           curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors \
@@ -40,6 +44,8 @@ jobs:
         run: |
           docker compose run --rm pipeline seed-techops
           docker compose run --rm pipeline run techops
+      - name: Verify service account and retail report isolation
+        run: docker compose run --rm --no-deps retail-report --verify
       - name: Verify scheduled retry and S3 partition replacement
         run: docker compose run --rm -T --no-deps --entrypoint python pipeline - < tests/verify_techops_pipeline.py
       - name: Verify release freshness and detect metric drift
@@ -50,6 +56,8 @@ jobs:
           docker compose run --rm --no-deps pipeline verify-archive techops
       - name: Verify release integrity, lock contention and permission revocation
         run: docker compose exec -T release-worker python - < tests/verify_release_safety.py
+      - name: Verify backfill authorization, revision and interrupted runs
+        run: docker compose exec -T backfill-worker python - < tests/verify_backfill_safety.py
       - name: Verify login, workspace isolation and rollback recovery
         working-directory: frontend
         run: |

@@ -1,8 +1,275 @@
 openapi: 3.1.0
 info:
   title: 企业数据中台 API
-  version: 0.5.0
+  version: 0.14.0
 paths:
+  /api/v1/intake:
+    get:
+      operationId: listIntake
+      security: [{ bearerJwt: [] }]
+      responses:
+        "200":
+          description: 连接和最近 30 次同步
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IntakeDirectory' }
+        "401": { description: 未登录 }
+        "403": { description: 无零售接入管理权限 }
+  /api/v1/intake/test:
+    post:
+      operationId: testIntake
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IntakeProfile' }
+      responses:
+        "200":
+          description: 只读表结构
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IntakeTables' }
+        "401": { description: 未登录 }
+        "403": { description: 无零售接入管理权限 }
+        "400": { description: 参数无效 }
+        "502": { description: 连接或表结构检查失败 }
+  /api/v1/intake/connections:
+    post:
+      operationId: registerIntake
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IntakeRegistration' }
+      responses:
+        "200":
+          description: 登记连接
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IntakeConnection' }
+        "401": { description: 未登录 }
+        "403": { description: 无零售接入管理权限 }
+        "400": { description: 参数无效 }
+        "409": { description: 请求冲突或连接不可用 }
+        "502": { description: 连接或表结构检查失败 }
+  /api/v1/intake/enabled:
+    post:
+      operationId: toggleIntake
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IntakeSwitch' }
+      responses:
+        "200":
+          description: 切换连接状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IntakeConnection' }
+        "401": { description: 未登录 }
+        "403": { description: 无零售接入管理权限 }
+        "400": { description: 参数无效 }
+        "404": { description: 登记记录不存在 }
+        "502": { description: 连接或表结构检查失败 }
+  /api/v1/intake/jobs:
+    post:
+      operationId: createIntakeJob
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IntakeTask' }
+      responses:
+        "200":
+          description: 入队或返回已有任务
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IntakeReceipt' }
+        "401": { description: 未登录 }
+        "403": { description: 无零售接入管理权限 }
+        "400": { description: 参数无效 }
+        "409": { description: 请求冲突或连接不可用 }
+  /api/v1/flow/debug:
+    post:
+      operationId: debugFlowSql
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspaceId, datasetId, batchId, sql]
+              properties:
+                workspaceId: { type: string }
+                datasetId: { type: string }
+                batchId: { type: integer, minimum: 1 }
+                sql: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: 历史批次只读调试结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batchId, actual]
+                properties:
+                  batchId: { type: integer }
+                  actual: { type: integer }
+        "400": { description: 批次号或 SQL 不合法 }
+        "401": { description: 未登录 }
+        "403": { description: 无发布管理权限 }
+        "404": { description: 该数据集无匹配的批次质量记录 }
+  /api/v1/flow/events:
+    get:
+      operationId: getFlowEvents
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - { name: workspaceId, in: query, required: true, schema: { type: string } }
+        - { name: batchId, in: query, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: 按执行顺序排列的节点记录，历史批次可能没有明细
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [atTime, revision, nodeName, kind, actual, threshold, passed]
+                  properties:
+                    atTime: { type: string, format: date-time }
+                    revision: { type: integer }
+                    nodeName: { type: string }
+                    kind: { enum: [EXTRACT, BUILD, MIN_ROWS, MAX_ROWS, MIN_DAYS, SQL_MIN, SQL_MAX] }
+                    actual: { type: [integer, 'null'] }
+                    threshold: { type: [integer, 'null'] }
+                    passed: { type: boolean }
+        "400": { description: 批次号不合法 }
+        "401": { description: 未登录 }
+        "403": { description: 无运行记录查看权限 }
+  /api/v1/flow:
+    get:
+      operationId: getFlow
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - { name: workspaceId, in: query, required: true, schema: { type: string } }
+        - { name: datasetId, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 共享草稿和当前调度配置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FlowState' }
+        "401": { description: 未登录 }
+        "403": { description: 无发布管理权限 }
+    post:
+      operationId: saveFlow
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspaceId, datasetId, revision, draft, hours, apply]
+              properties:
+                workspaceId: { type: string }
+                datasetId: { type: string }
+                revision: { type: integer, minimum: 0 }
+                draft:
+                  type: array
+                  description: 前三项是各阶段上游索引，-1 表示无上游。后六项是各节点的横纵坐标百分比。应用时上游必须依次为 -1、0、1。
+                  minItems: 9
+                  maxItems: 9
+                  prefixItems:
+                    - { type: integer, minimum: -1, maximum: 2 }
+                    - { type: integer, minimum: -1, maximum: 2 }
+                    - { type: integer, minimum: -1, maximum: 2 }
+                  items: { type: integer, minimum: 0, maximum: 100 }
+                hours: { enum: [0,1,6,12,24], description: 0 表示暂停 }
+                apply: { type: boolean, description: 为真时同时更新调度 }
+                plan: { $ref: '#/components/schemas/FlowPlan' }
+      responses:
+        "200":
+          description: 保存后的版本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FlowState' }
+        "400": { description: 配置或依赖不合法 }
+        "401": { description: 未登录 }
+        "403": { description: 无发布管理权限 }
+        "409": { description: 版本冲突 }
+  /api/v1/sql/query:
+    post:
+      operationId: queryDailySql
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspaceId, sql]
+              properties:
+                workspaceId: { type: string }
+                sql: { type: string, minLength: 1, maxLength: 4000, description: 单条授权日表 SELECT }
+      responses:
+        "200":
+          description: 按列顺序返回日值或汇总结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [columns, rows, releaseId, dataAsOf, coverage, elapsedMs]
+                properties:
+                  columns: { type: array, items: { type: string } }
+                  rows:
+                    type: array
+                    maxItems: 90
+                    items:
+                      type: array
+                      items: { type: [string, number, 'null'] }
+                  releaseId: { type: integer }
+                  dataAsOf: { type: string, format: date-time }
+                  coverage: { $ref: '#/components/schemas/MetricResult/properties/coverage' }
+                  elapsedMs: { type: integer }
+        "400": { description: 不支持的语句、字段或参数 }
+        "401": { description: 未登录 }
+        "403": { description: 无数据访问权限 }
+        "409": { description: 日期覆盖不完整 }
+        "429": { description: 查询并发已满 }
+        "504": { description: 数仓查询超时 }
+  /api/v1/sql/history:
+    get:
+      operationId: listDailySqlHistory
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - { name: workspaceId, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 当前用户在指定空间最近成功的查询
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 20
+                items:
+                  type: object
+                  required: [sql, datasetId, releaseId, rowCount, elapsedMs, createdAt]
+                  properties:
+                    sql: { type: string }
+                    datasetId: { type: string }
+                    releaseId: { type: integer }
+                    rowCount: { type: integer }
+                    elapsedMs: { type: integer }
+                    createdAt: { type: string, format: date-time }
+        "401": { description: 未登录 }
+        "403": { description: 无查询权限 }
   /actuator/health:
     get:
       operationId: getHealth
@@ -102,6 +369,90 @@ paths:
           description: 需要有效的企业身份令牌
         "403":
           description: 未获授数据集或显式请求的数据范围
+  /api/v1/access:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: getAccessDirectory
+      security: [{ bearerJwt: [] }]
+      responses:
+        "200":
+          description: 当前空间候选账号、范围、授权和最近 30 条变更记录
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, actorId, people, scopes, grants, history]
+                properties:
+                  revision: { type: integer, format: int64 }
+                  actorId: { type: integer, format: int64 }
+                  people:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer, format: int64 }
+                        name: { type: string }
+                        serviceAccount: { type: boolean }
+                  scopes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        dataset: { type: string }
+                        label: { type: string }
+                        scopeKey: { type: string }
+                  grants:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/AccessRight'
+                        - type: object
+                          properties:
+                            principalId: { type: integer, format: int64 }
+                  history:
+                    type: array
+                    maxItems: 30
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/AccessRight'
+                        - type: object
+                          properties:
+                            actor: { type: string }
+                            target: { type: string }
+                            revision: { type: integer, format: int64 }
+                            granted: { type: boolean }
+                            reason: { type: string }
+                            occurredAt: { type: string, format: date-time }
+        "401": { description: 需要登录 }
+        "403": { description: 缺少该空间的权限管理授权 }
+    post:
+      operationId: changeWorkspaceAccess
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/AccessRight'
+                - type: object
+                  required: [revision, targetId, granted, reason]
+                  properties:
+                    revision: { type: integer, format: int64, minimum: 0 }
+                    targetId: { type: integer, format: int64 }
+                    granted: { type: boolean }
+                    reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "200":
+          description: 已保存变更及审计，返回新授权版本号
+          content:
+            application/json:
+              schema: { type: integer, format: int64 }
+        "400": { description: 请求参数无效 }
+        "401": { description: 需要登录 }
+        "403": { description: 未获授权、修改本人、目标超出候选范围或服务账号申请管理权限 }
+        "409": { description: 版本过期、状态重复或权限依赖冲突，重新读取后核对 }
   /api/v1/workspaces:
     get:
       operationId: listWorkspaces
@@ -162,12 +513,118 @@ paths:
           description: 需要有效的企业身份令牌
         "403":
           description: 需要该工作空间的批次运维权限
+  /api/v1/overview:
+    get:
+      operationId: getOperationsOverview
+      description: 仅汇总有批次运维权限的空间。未指定工作空间时汇总全部获授权空间。
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - name: workspaceId
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 各登记数据集的最新运行和生效版本，以及按批次编号降序排列的最近 24 次运行
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asOf, sources, batches]
+                properties:
+                  asOf: { type: string, format: date-time }
+                  sources:
+                    type: array
+                    items:
+                      type: object
+                      required: [dataset, state]
+                      properties:
+                        dataset:
+                          type: object
+                          required: [workspaceId, datasetId, name]
+                          properties:
+                            workspaceId: { type: string }
+                            datasetId: { type: string }
+                            name: { type: string }
+                        state:
+                          description: 尚未运行时为空。checks 和 passed 属于最新批次，指标数与来源取自当前发布的血缘记录。
+                          oneOf:
+                            - { type: 'null' }
+                            - allOf:
+                                - $ref: '#/components/schemas/OverviewRun'
+                                - type: object
+                                  required: [connector, metricCount, releaseId, publishedBatchId, dataAsOf, staleReason, phase, checks, passed, diagnosticCode]
+                                  properties:
+                                    connector: { type: [string, 'null'] }
+                                    metricCount: { type: integer, minimum: 0 }
+                                    releaseId: { type: [integer, 'null'], format: int64 }
+                                    publishedBatchId: { type: [integer, 'null'], format: int64 }
+                                    dataAsOf: { type: [string, 'null'], format: date-time }
+                                    staleReason: { type: [string, 'null'] }
+                                    phase: { type: string, enum: [extract, build, publish] }
+                                    checks: { type: integer, minimum: 0 }
+                                    passed: { type: integer, minimum: 0 }
+                                    diagnosticCode: { type: [string, 'null'] }
+                  batches:
+                    type: array
+                    maxItems: 24
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/OverviewRun'
+                        - type: object
+                          required: [finishedAt]
+                          properties:
+                            finishedAt: { type: [string, 'null'], format: date-time }
+        "401": { description: 需要有效的企业身份令牌 }
+        "403": { description: 当前范围内没有获授批次运维权限的空间 }
+  /api/v1/assets:
+    get:
+      operationId: listActiveAssets
+      description: 仅返回当前活动版本最近一次通过质量检查的发布批次所记录的指标血缘。没有记录时返回空数组。
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        "200":
+          description: 工作空间内按数据集和指标编号排序的资产清单
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [datasetId, metricId, name, unit, definition, connector, modelName, sources, releaseId, batchId, dataAsOf, staleReason, projectDigest]
+                  properties:
+                    datasetId: { type: string }
+                    metricId: { type: string }
+                    name: { type: string }
+                    unit: { type: string }
+                    definition: { type: string }
+                    connector: { type: string }
+                    modelName: { type: string }
+                    sources:
+                      type: array
+                      items: { type: string }
+                    releaseId: { type: integer, format: int64 }
+                    batchId: { type: integer, format: int64 }
+                    dataAsOf: { type: string, format: date-time }
+                    staleReason: { type: [string, 'null'] }
+                    projectDigest: { type: string }
+        "401": { description: 需要有效的企业身份令牌 }
+        "403": { description: 需要工作空间的批次运维权限 }
   /api/v1/pipeline-runs:
     get:
       operationId: listPipelineRuns
       security:
         - bearerJwt: []
       parameters:
+        - name: datasetId
+          in: query
+          description: 在当前工作空间内筛选指定数据集的批次
+          schema: { type: string }
+        - name: batchId
+          in: query
+          description: 在当前工作空间内按批次号精确定位，未匹配时返回空列表
+          schema: { type: integer, format: int64, minimum: 1 }
         - name: workspaceId
           in: query
           required: true
@@ -327,6 +784,63 @@ paths:
           description: 数据集不存在或当前版本、目标版本缺少有效的发布证据
         "409":
           description: 版本、修订号或暂停状态已变化，或同一请求键对应不同参数
+  /api/v1/backfills:
+    get:
+      operationId: listBackfills
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        "200":
+          description: 按申请时间倒序返回本工作空间的补数记录
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Backfill' }
+        "401": { description: 需要有效的企业身份令牌 }
+        "403": { $ref: '#/components/responses/ReleaseForbidden' }
+  /api/v1/datasets/{datasetId}/backfills:
+    post:
+      operationId: requestBackfill
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/DatasetId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BackfillRequest' }
+      responses:
+        "202":
+          description: 已登记申请或返回相同请求的当前状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Backfill' }
+        "400": { description: 日期、原因、请求键或版本参数无效 }
+        "401": { description: 需要有效的企业身份令牌 }
+        "403": { $ref: '#/components/responses/ReleaseForbidden' }
+        "404": { description: 数据集不存在 }
+        "409": { description: 版本已变更、发布暂停、超出覆盖范围或请求键冲突 }
+  /api/v1/backfills/{id}/{decision}:
+    post:
+      operationId: reviewBackfill
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: decision, in: path, required: true, schema: { type: string, enum: [approve, reject] } }
+      responses:
+        "200":
+          description: 已复核，批准后由执行进程异步处理
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Backfill' }
+        "401": { description: 需要有效的企业身份令牌 }
+        "403": { $ref: '#/components/responses/ReleaseForbidden' }
+        "404": { description: 该工作空间内没有对应申请 }
+        "409": { description: 禁止自行复核或重复复核 }
 components:
   parameters:
     WorkspaceId:
@@ -371,18 +885,172 @@ components:
   securitySchemes:
     bearerJwt:
       type: http
+      description: 接受用户登录或服务账号通过 Client Credentials 获得的访问令牌。受众须包含 data-platform-api，数据与操作权限按签发者和主体分别授权。
       scheme: bearer
       bearerFormat: JWT
   schemas:
+    IntakeProfile:
+      type: object
+      required: [profile]
+      properties:
+        profile: { const: retail-trade }
+    IntakeRegistration:
+      allOf:
+        - { $ref: '#/components/schemas/IntakeProfile' }
+        - type: object
+          required: [name]
+          properties:
+            name: { type: string, minLength: 1, maxLength: 50 }
+    IntakeConnection:
+      allOf:
+        - { $ref: '#/components/schemas/IntakeRegistration' }
+        - type: object
+          required: [id, enabled]
+          properties:
+            id: { type: integer }
+            enabled: { type: boolean }
+    IntakeSwitch:
+      type: object
+      required: [connectionId, enabled]
+      properties:
+        connectionId: { type: integer }
+        enabled: { type: boolean }
+    IntakeTables:
+      type: object
+      required: [payments, refunds]
+      additionalProperties:
+        type: array
+        items:
+          type: object
+          required: [name, type]
+          properties:
+            name: { type: string }
+            type: { type: string }
+    IntakeMapping:
+      type: object
+      minProperties: 1
+      maxProperties: 7
+      additionalProperties: { type: string, pattern: '^[a-z][a-z0-9_]{0,47}$' }
+    IntakeTask:
+      type: object
+      required: [connectionId, sourceTable, mapping, requestKey]
+      properties:
+        connectionId: { type: integer }
+        sourceTable: { enum: [payments, refunds] }
+        mapping: { $ref: '#/components/schemas/IntakeMapping' }
+        requestKey: { type: string, format: uuid }
+    IntakeReceipt:
+      type: object
+      required: [id]
+      properties:
+        id: { type: integer }
+    IntakeDirectory:
+      type: object
+      required: [connections, jobs]
+      properties:
+        connections:
+          type: array
+          items: { $ref: '#/components/schemas/IntakeConnection' }
+        jobs:
+          type: array
+          maxItems: 30
+          items:
+            type: object
+            required: [id, connectionId, sourceTable, target, status, rowCount, errorCode, createdAt, finishedAt, mapping]
+            properties:
+              id: { type: integer }
+              connectionId: { type: integer }
+              sourceTable: { enum: [payments, refunds] }
+              target: { type: string }
+              status: { enum: [QUEUED, SUCCEEDED, FAILED] }
+              rowCount: { type: [integer, 'null'] }
+              errorCode: { type: [string, 'null'] }
+              createdAt: { type: string, format: date-time }
+              finishedAt: { type: [string, 'null'], format: date-time }
+              mapping: { $ref: '#/components/schemas/IntakeMapping' }
+    FlowPlan:
+      type: object
+      required: [gates, links]
+      properties:
+        gates:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            required: [name, kind, threshold, x, y]
+            properties:
+              name: { type: string, minLength: 1, maxLength: 24 }
+              kind: { enum: [MIN_ROWS, MAX_ROWS, MIN_DAYS, SQL_MIN, SQL_MAX] }
+              sql: { type: [string, 'null'], maxLength: 500, description: SQL_MIN 和 SQL_MAX 必填。只支持批次质量与血缘聚合，必须依赖构建节点。 }
+              threshold: { type: integer, minimum: 0, maximum: 1000000000 }
+              x: { type: integer, minimum: 0, maximum: 100 }
+              y: { type: integer, minimum: 0, maximum: 100 }
+        links:
+          type: array
+          maxItems: 64
+          description: 接入、构建、发布索引为 0、1、2。自定义节点按 gates 顺序从 3 开始。连线至少一端为自定义节点。应用时所有节点必须位于接入到发布的无环路径上。
+          items:
+            type: object
+            required: [source, target]
+            properties:
+              source: { type: integer, minimum: 0, maximum: 10 }
+              target: { type: integer, minimum: 0, maximum: 10 }
+    FlowState:
+      type: object
+      required: [revision, draft, hours, activeHours]
+      properties:
+        revision: { type: integer }
+        draft: { type: [string, 'null'], description: JSON 编码的九项草稿数组，未保存时为空 }
+        hours: { enum: [0,1,6,12,24] }
+        activeHours: { enum: [0,1,6,12,24] }
+        plan:
+          oneOf:
+            - { $ref: '#/components/schemas/FlowPlan' }
+            - { type: 'null' }
+    BackfillRequest:
+      type: object
+      required: [workspaceId, expectedReleaseId, expectedRevision, dateFrom, dateTo, reason]
+      properties:
+        workspaceId: { type: string }
+        expectedReleaseId: { type: integer, format: int64, minimum: 1 }
+        expectedRevision: { type: integer, format: int64, minimum: 1 }
+        dateFrom: { type: string, format: date }
+        dateTo: { type: string, format: date }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    Backfill:
+      allOf:
+        - $ref: '#/components/schemas/BackfillRequest'
+        - type: object
+          required: [id, datasetId, requesterName, reviewerName, status, createdAt, canReview, batchId, errorCode]
+          properties:
+            id: { type: string, format: uuid }
+            datasetId: { type: string }
+            requesterName: { type: string }
+            reviewerName: { type: [string, 'null'] }
+            status: { type: string, enum: [SUBMITTED, APPROVED, REJECTED, SUCCEEDED, FAILED] }
+            createdAt: { type: string, format: date-time }
+            canReview: { type: boolean }
+            batchId: { type: [integer, 'null'], format: int64 }
+            errorCode: { type: [string, 'null'] }
+    AccessRight:
+      type: object
+      required: [permission]
+      description: SCOPE 必须同时指定 dataset 和 scopeKey，其他权限不传这两个字段或传 null。
+      properties:
+        permission: { type: string, enum: [MEMBER, OPERATE, RELEASE, ADMIN, SCOPE] }
+        dataset: { type: [string, 'null'] }
+        scopeKey: { type: [string, 'null'] }
     Workspace:
       type: object
-      required: [slug, name, description, canViewPipelineRuns, canManageReleases]
+      required: [slug, name, description, canViewPipelineRuns, canManageReleases, canManageAccess, canQuerySql]
       properties:
         slug: { type: string }
         name: { type: string }
         description: { type: string }
         canViewPipelineRuns: { type: boolean }
         canManageReleases: { type: boolean }
+        canManageAccess: { type: boolean }
+        canQuerySql: { type: boolean }
     Release:
       type: object
       required: [datasetId, releaseId, batchId, finishedAt, coveredFrom, coveredTo, dataAsOf,
@@ -444,6 +1112,15 @@ components:
                 type: [integer, 'null']
                 minimum: 0
                 description: 本条规则命中的异常行或分组数。未执行或检查异常时为空。
+    OverviewRun:
+      type: object
+      required: [workspaceId, datasetId, batchId, status, startedAt]
+      properties:
+        workspaceId: { type: string }
+        datasetId: { type: string }
+        batchId: { type: integer, format: int64 }
+        status: { type: string, enum: [RUNNING, SUCCEEDED, FAILED, INTERRUPTED] }
+        startedAt: { type: string, format: date-time }
     PipelineRun:
       type: object
       required: [batchId, datasetId, scheduledFor, attempt, status, phase, startedAt, finishedAt, releaseId, diagnosticCode,
@@ -452,6 +1129,7 @@ components:
         batchId: { type: integer, format: int64 }
         datasetId: { type: string }
         scheduledFor: { type: [string, 'null'], format: date-time }
+        backfillId: { type: [string, 'null'], format: uuid, description: 补数申请 ID，其他触发方式为空 }
         attempt: { type: integer }
         status: { enum: [RUNNING, SUCCEEDED, FAILED, INTERRUPTED] }
         phase: { enum: [extract, build, publish] }

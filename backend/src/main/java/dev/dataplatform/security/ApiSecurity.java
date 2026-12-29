@@ -19,12 +19,17 @@ public class ApiSecurity {
                 .authorizeHttpRequests(auth -> auth
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/intake").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/intake/test", "/api/v1/intake/connections",
+                                "/api/v1/intake/enabled", "/api/v1/intake/jobs").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/v1/session", "/api/v1/workspaces",
-                                "/api/v1/metric-datasets", "/api/v1/pipeline-runs",
+                                "/api/v1/metric-datasets", "/api/v1/pipeline-runs", "/api/v1/flow/events", "/api/v1/assets", "/api/v1/overview",
                                 "/api/v1/quality/results", "/api/v1/releases", "/api/v1/operations",
-                                "/api/v1/operations/*").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/metrics/query",
-                                "/api/v1/datasets/*/rollback", "/api/v1/datasets/*/resume").authenticated()
+                                "/api/v1/operations/*", "/api/v1/backfills", "/api/v1/access", "/api/v1/sql/history", "/api/v1/flow").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/metrics/query", "/api/v1/access", "/api/v1/sql/query",
+                                "/api/v1/flow", "/api/v1/flow/debug", "/api/v1/datasets/*/rollback", "/api/v1/datasets/*/resume",
+                                "/api/v1/datasets/*/backfills", "/api/v1/backfills/*/approve",
+                                "/api/v1/backfills/*/reject").authenticated()
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
                 .build();

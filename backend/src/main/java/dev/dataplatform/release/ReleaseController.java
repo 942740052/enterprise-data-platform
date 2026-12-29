@@ -164,6 +164,107 @@ class ReleaseController {
         return lookup(actor.workspaceId(), id);
     }
 
+    record BackfillRequest(String workspaceId, long expectedReleaseId, long expectedRevision,
+                           LocalDate dateFrom, LocalDate dateTo, String reason) {}
+    record Backfill(UUID id, String workspaceId, String datasetId, String requesterName, String reviewerName,
+                    long expectedReleaseId, long expectedRevision, LocalDate dateFrom, LocalDate dateTo,
+                    String reason, String status, Long batchId, String errorCode, OffsetDateTime createdAt,
+                    boolean canReview) {}
+
+    private static final String BACKFILLS = """
+            SELECT b.id, w.slug AS workspace_id, d.slug AS dataset_id, b.requester_name, b.reviewer_name,
+                   b.expected_release_id, b.expected_revision, b.date_from, b.date_to, b.reason, b.status,
+                   b.batch_id, b.error_code, b.created_at,
+                   b.status = 'SUBMITTED' AND b.requester <> :actor AS can_review
+            FROM backfill b JOIN workspace w ON w.id = b.workspace_id JOIN metric_dataset d ON d.id = b.dataset_id
+            """;
+
+    private JdbcClient.StatementSpec backfills(Operator actor, String condition) {
+        return platform.sql(BACKFILLS + " WHERE b.workspace_id = :workspace " + condition)
+                .param("actor", actor.principalId()).param("workspace", actor.workspaceId());
+    }
+
+    @GetMapping("/backfills")
+    List<Backfill> history(@AuthenticationPrincipal Jwt jwt, @RequestParam String workspaceId) {
+        return backfills(requireOperator(jwt, workspaceId),
+                "ORDER BY b.created_at DESC, b.id DESC").query(Backfill.class).list();
+    }
+
+    private Backfill findBackfill(Operator actor, UUID id) {
+        return backfills(actor, "AND b.id = :id").param("id", id).query(Backfill.class).optional()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    private String actorName(Jwt jwt) {
+        return Objects.requireNonNullElse(jwt.getClaimAsString("preferred_username"), jwt.getSubject());
+    }
+
+    @PostMapping("/datasets/{datasetId}/backfills")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Transactional
+    public Backfill requestBackfill(@AuthenticationPrincipal Jwt jwt, @PathVariable String datasetId,
+                                    @RequestHeader("Idempotency-Key") UUID key, @RequestBody BackfillRequest cmd) {
+        Operator actor = requireOperator(jwt, cmd.workspaceId());
+        if (cmd.dateFrom() == null || cmd.dateTo() == null || cmd.dateTo().isBefore(cmd.dateFrom())
+                || cmd.reason() == null || cmd.reason().isBlank() || cmd.reason().length() > 500
+                || cmd.expectedReleaseId() < 1 || cmd.expectedRevision() < 1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        platform.sql("SELECT id FROM principal WHERE id = :id FOR UPDATE")
+                .param("id", actor.principalId()).query(Long.class).single();
+        var prior = platform.sql(BACKFILLS + " WHERE b.requester = :actor AND b.request_key = :key")
+                .param("actor", actor.principalId()).param("key", key).query(Backfill.class).optional();
+        if (prior.isPresent()) {
+            Backfill b = prior.get();
+            if (!b.datasetId().equals(datasetId) || !b.workspaceId().equals(cmd.workspaceId())
+                    || b.expectedReleaseId() != cmd.expectedReleaseId() || b.expectedRevision() != cmd.expectedRevision()
+                    || !b.dateFrom().equals(cmd.dateFrom()) || !b.dateTo().equals(cmd.dateTo())
+                    || !b.reason().equals(cmd.reason().strip())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+            }
+            return b;
+        }
+        long dataset = platform.sql("SELECT id FROM metric_dataset WHERE workspace_id = :workspace AND slug = :slug")
+                .param("workspace", actor.workspaceId()).param("slug", datasetId).query(Long.class).optional()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        boolean valid = warehouse.sql("""
+                SELECT EXISTS (SELECT FROM metrics_pub.active_release a
+                  JOIN metrics_pub.release_candidate c USING (workspace_slug, dataset_slug, release_id)
+                  WHERE a.workspace_slug = :workspace AND a.dataset_slug = :dataset AND a.release_id = :expected
+                    AND a.revision = :revision AND a.resume_release_id IS NULL
+                    AND c.covered_from <= :start AND c.covered_to >= :end)
+                """).param("workspace", cmd.workspaceId()).param("dataset", datasetId)
+                .param("expected", cmd.expectedReleaseId()).param("revision", cmd.expectedRevision())
+                .param("start", cmd.dateFrom()).param("end", cmd.dateTo()).query(Boolean.class).single();
+        if (!valid) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        UUID id = UUID.randomUUID();
+        platform.sql("""
+                INSERT INTO backfill (id, workspace_id, dataset_id, requester, requester_name, request_key,
+                    expected_release_id, expected_revision, date_from, date_to, reason)
+                VALUES (:id, :workspace, :dataset, :actor, :name, :key, :expected, :revision, :start, :end, :reason)
+                """).param("id", id).param("workspace", actor.workspaceId()).param("dataset", dataset)
+                .param("actor", actor.principalId()).param("name", actorName(jwt)).param("key", key)
+                .param("expected", cmd.expectedReleaseId()).param("revision", cmd.expectedRevision())
+                .param("start", cmd.dateFrom()).param("end", cmd.dateTo()).param("reason", cmd.reason().strip()).update();
+        return findBackfill(actor, id);
+    }
+
+    @PostMapping("/backfills/{id}/{decision:approve|reject}")
+    @Transactional
+    public Backfill review(@AuthenticationPrincipal Jwt jwt, @RequestParam String workspaceId,
+                           @PathVariable UUID id, @PathVariable String decision) {
+        Operator actor = requireOperator(jwt, workspaceId);
+        String status = decision.equals("approve") ? "APPROVED" : "REJECTED";
+        int changed = platform.sql("""
+                UPDATE backfill SET reviewer = :actor, reviewer_name = :name, status = :status
+                WHERE workspace_id = :workspace AND id = :id AND requester <> :actor AND status = 'SUBMITTED'
+                """).param("actor", actor.principalId()).param("name", actorName(jwt)).param("status", status)
+                .param("workspace", actor.workspaceId()).param("id", id).update();
+        Backfill result = findBackfill(actor, id);
+        if (changed == 0) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return result;
+    }
+
     private record Operator(long principalId, long workspaceId) {}
     private record Active(long releaseId, long revision, Long resumeReleaseId) {}
     record Release(String datasetId, long releaseId, long batchId, OffsetDateTime finishedAt,

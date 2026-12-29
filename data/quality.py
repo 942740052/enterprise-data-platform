@@ -51,14 +51,39 @@ def assess(rules, project_name, model, results):
     return checks, failure
 
 
+def lineage(project, model, manifest):
+    """Resolve declared metric dependencies against this build's dbt source nodes."""
+    catalog_path = project / "catalog.json"
+    if not catalog_path.exists():
+        return []
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    name = manifest["metadata"]["project_name"]
+    node = manifest["nodes"][f"model.{name}.{model}"]
+    sources = {}
+    for uid in node["depends_on"]["nodes"]:
+        if uid in manifest["sources"]:
+            source = manifest["sources"][uid]
+            sources[source["name"]] = source["schema"] + "." + source["identifier"]
+    rows = []
+    for key, metric in catalog["metrics"].items():
+        if not metric["sources"] or f"'{key}'" not in node["raw_code"]:
+            raise ValueError("Metric missing from model or catalog")
+        for table in metric["sources"]:
+            rows.append((key, metric["name"], metric["unit"], metric["definition"], catalog["connector"],
+                         node["schema"] + "." + node["alias"], sources[table]))
+    return rows
+
+
 def record(warehouse, run_id, project, model, output, returncode):
     try:
         rules = json.loads((project / "quality.json").read_text(encoding="utf-8"))
         report = json.loads((Path(output) / "run_results.json").read_text(encoding="utf-8"))
-        metadata = json.loads((Path(output) / "manifest.json").read_text(encoding="utf-8"))["metadata"]
+        manifest = json.loads((Path(output) / "manifest.json").read_text(encoding="utf-8"))
+        metadata = manifest["metadata"]
         if not metadata["invocation_id"] or metadata["invocation_id"] != report["metadata"]["invocation_id"]:
             raise ValueError("Mismatched dbt invocation")
         checks, failure = assess(rules, metadata["project_name"], model, report["results"])
+        assets = [] if failure or returncode else lineage(project, model, manifest)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise InputRejected("BUILD_FAILED" if returncode else "QUALITY_EVIDENCE_INVALID",
                             "Missing or invalid dbt evidence") from None
@@ -66,6 +91,12 @@ def record(warehouse, run_id, project, model, output, returncode):
     # Failed checks remain available even though no release transaction will run.
     with warehouse.transaction(), warehouse.cursor() as cursor:
         digest = project_digest(project)
+        if assets:
+            cursor.executemany("""
+                INSERT INTO metrics_pub.metric_lineage
+                    (run_id, metric_id, metric_name, unit, definition, connector, model_name, source_table)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """, [(run_id, *row) for row in assets])
         cursor.execute("""
             INSERT INTO metrics_pub.quality_contract (project_digest, required_rules)
             VALUES (%s, %s) ON CONFLICT (project_digest) DO NOTHING

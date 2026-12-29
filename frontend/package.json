@@ -11,8 +11,11 @@
     "test:smoke": "playwright test"
   },
   "dependencies": {
+    "@types/papaparse": "5.3.16",
     "echarts": "6.1.0",
     "keycloak-js": "26.2.5",
+    "papaparse": "5.5.3",
+    "read-excel-file": "6.0.1",
     "vue": "3.5.47"
   },
   "devDependencies": {

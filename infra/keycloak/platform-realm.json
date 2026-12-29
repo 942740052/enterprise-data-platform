@@ -10,6 +10,31 @@
   "sslRequired": "none",
   "clients": [
     {
+      "clientId": "local-retail-report",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${RETAIL_REPORT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "protocolMappers": [
+        {
+          "name": "Platform API audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "data-platform-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
       "clientId": "platform-web",
       "enabled": true,
       "protocol": "openid-connect",
@@ -42,6 +67,22 @@
     }
   ],
   "users": [
+    {
+      "id": "83939197-4116-40bb-b612-2214109fb700",
+      "username": "demo-reviewer",
+      "firstName": "Demo",
+      "lastName": "Reviewer",
+      "email": "reviewer@example.test",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "LocalReview!2026", "temporary": false }]
+    },
+    {
+      "id": "d939e72d-b86b-4a0d-a5fa-2c4cb1c935a5",
+      "username": "service-account-local-retail-report",
+      "serviceAccountClientId": "local-retail-report",
+      "enabled": true
+    },
     {
       "id": "6fc7d753-4b71-41ce-bf47-a9eb969c109d",
       "username": "demo-owner",

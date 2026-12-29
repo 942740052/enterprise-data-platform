@@ -1,36 +1,13 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 
-type Status = 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'INTERRUPTED'
-
-interface Run {
-  batchId: number
-  datasetId: string
-  scheduledFor: string | null
-  attempt: number
-  status: Status
-  phase: 'extract' | 'build' | 'publish'
-  startedAt: string
-  finishedAt: string | null
-  releaseId: number | null
-  diagnosticCode: string | null
-  syncMode: 'snapshot' | 'incremental' | 'partition_snapshot' | null
-  inputRows: number | null
-  lowerRevision: string | null
-  upperRevision: string | null
-  hasQualityResults: boolean
-}
-
-interface Page {
-  runs: Run[]
-  nextBefore: number | null
-}
-
+import type { Status, Run, Page } from './operations'
 const props = defineProps<{
   workspaceId: string
+  batchId?: number
   request: <T>(path: string, init?: RequestInit) => Promise<T>
 }>()
-defineEmits<{ quality: [batchId: number] }>()
+defineEmits<{ quality: [batchId: number], all: [] }>()
 
 const statuses: Record<Status, string> = {
   RUNNING: '运行中', SUCCEEDED: '成功', FAILED: '失败', INTERRUPTED: '中断',
@@ -48,6 +25,9 @@ const diagnostics: Record<string, string> = {
   SOURCE_SCHEMA_INVALID: '字段或时间格式不符合源数据约定。',
   SOURCE_COVERAGE_INVALID: '源记录或模型结果超出了声明的数据覆盖范围。',
   DBT_TEST_FAILED: 'dbt 数据质量规则未通过。上一发布版本仍可查询。',
+  OUTSIDE_RANGE: '覆盖日期或补数申请范围外的数据发生变化，本次未发布。',
+  ACCESS_REVOKED: '补数申请人或复核人的发布权限已撤回。',
+  VERSION_CONFLICT: '活动版本发生变化，请核对后重新申请补数。',
   QUALITY_EVIDENCE_INVALID: '必检规则缺失或结果异常。核对项目规则配置和本次检查结果。',
   BUILD_TIMEOUT: '建模或校验超时。核对作业日志和源数据规模。',
   EXTRACT_FAILED: '读取或校验源数据时失败。检查数据源连接及作业日志。',
@@ -73,6 +53,7 @@ function time(value: string) {
 async function load(before?: number) {
   if (loading.value) return
   const params = new URLSearchParams({ workspaceId: props.workspaceId })
+  if (props.batchId) params.set('batchId', String(props.batchId))
   if (status.value) params.set('status', status.value)
   if (before !== undefined) params.set('before', String(before))
   loading.value = true
@@ -99,7 +80,8 @@ onMounted(() => load())
   <section class="pipeline-history" aria-labelledby="pipeline-heading">
     <div class="board-heading">
       <h2 id="pipeline-heading">批次历史</h2>
-      <label class="chart-metric run-filter">
+      <button v-if="batchId" type="button" class="secondary" @click="$emit('all')">查看全部批次</button>
+      <label v-else class="chart-metric run-filter">
         运行状态
         <select v-model="status" :disabled="loading" @change="load()">
           <option value="">全部状态</option>
@@ -120,7 +102,7 @@ onMounted(() => load())
         </div>
         <dl>
           <div><dt>阶段</dt><dd>{{ phases[run.phase] }}</dd></div>
-          <div><dt>触发</dt><dd>{{ run.scheduledFor ? `定时 · ${time(run.scheduledFor)}` : '手动' }}</dd></div>
+          <div><dt>触发</dt><dd>{{ run.backfillId ? '审批补数' : run.scheduledFor ? `定时 · ${time(run.scheduledFor)}` : '手动' }}</dd></div>
           <div><dt>开始时间</dt><dd>{{ time(run.startedAt) }}</dd></div>
           <div><dt>结束时间</dt><dd>{{ run.finishedAt ? time(run.finishedAt) : '—' }}</dd></div>
           <div><dt>尝试次数</dt><dd>{{ run.attempt }}</dd></div>

@@ -1,0 +1,9 @@
+{
+  "connector": "PostgreSQL",
+  "metrics": {
+    "paid_amount@1": {"name": "实付额", "unit": "元", "sources": ["payments"], "definition": "按支付成功的业务日期汇总实付金额，退款单独统计。"},
+    "refund_amount@1": {"name": "退款额", "unit": "元", "sources": ["payments", "refunds"], "definition": "通过支付编号关联成功支付，按退款成功日期汇总退款金额，门店取自原支付。"},
+    "net_receipts@1": {"name": "净收款", "unit": "元", "sources": ["payments", "refunds"], "definition": "当日成功支付金额减去当日成功退款金额。跨日退款计入退款日，当日净收款可能为负。"},
+    "paid_order_count@1": {"name": "支付订单数", "unit": "单", "sources": ["payments"], "definition": "对查询范围内支付成功的订单编号去重计数，同一订单的多次成功支付只计一次。"}
+  }
+}
