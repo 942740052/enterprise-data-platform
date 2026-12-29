@@ -1,16 +1,21 @@
 package dev.dataplatform.pipeline;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
-import java.util.*;
-import org.springframework.beans.factory.annotation.Value;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -19,132 +24,248 @@ import org.springframework.web.server.ResponseStatusException;
 class IntakeController {
     private final JdbcClient db;
     private final ObjectMapper json;
-    private final String password;
-    private static final String PROFILE = "retail-trade";
-    private static final String URL = "jdbc:postgresql://retail-source:5432/retail_source?connectTimeout=4&socketTimeout=6";
-    private static final Map<String,List<String>> FIELDS = Map.of(
-        "payments", List.of("payment_id","order_id","store_id","currency","status","event_at","amount_minor"),
-        "refunds", List.of("refund_id","payment_id","currency","status","succeeded_at","delivered_at","amount_minor"));
-    private static final Set<String> RESERVED = Set.of("oid","ctid","xmin","xmax","cmin","cmax","tableoid");
+    private final IntakeProfiles profiles;
 
-    IntakeController(JdbcClient db, ObjectMapper json, @Value("${RETAIL_SOURCE_PASSWORD:}") String password) {
-        this.db=db;
-        this.json=json;
-        this.password=password;
+    IntakeController(JdbcClient db, ObjectMapper json, IntakeProfiles profiles) {
+        this.db = db;
+        this.json = json;
+        this.profiles = profiles;
     }
 
     record Source(long id, String name, String profile, boolean enabled) {}
-    record Column(String name,String type) {}
-    record Registration(String profile,String name) {}
-    record Switch(long connectionId,Boolean enabled) {}
-    record Task(long connectionId,String sourceTable,Map<String,String> mapping,UUID requestKey) {}
+    record Binding(String profile, String profileHash, boolean enabled, long revision) {}
+    record Registration(String profile, String name) {}
+    record Switch(long connectionId, Boolean enabled) {}
+    record Task(long connectionId, String sourceTable, Map<String,String> mapping, UUID requestKey) {}
+    record SavePlan(long connectionId, String sourceTable, Map<String,String> mapping, UUID requestKey,
+                    String name, Integer intervalHours) {}
+    record ChangePlan(long revision, Boolean enabled) {}
+    record RunPlan(long revision, UUID requestKey) {}
     record Job(long id, long connectionId, String sourceTable, String target, String status, Long rowCount,
-               String errorCode, OffsetDateTime createdAt, OffsetDateTime finishedAt, Map<?,?> mapping) {}
-    record Directory(List<Source> connections,List<Job> jobs) {}
+               String errorCode, OffsetDateTime createdAt, OffsetDateTime finishedAt, Map<String,String> mapping,
+               Long planId, OffsetDateTime scheduledFor) {}
+    record Plan(long id, String name, long connectionId, String sourceTable, Map<String,String> mapping,
+                int intervalHours, boolean enabled, long revision, OffsetDateTime nextRunAt, Long lastJobId,
+                String lastStatus) {}
+    record Directory(List<IntakeProfiles.Label> profiles, List<Source> connections, List<Plan> plans, List<Job> jobs) {}
+
+    private static ResponseStatusException badRequest() { return new ResponseStatusException(HttpStatus.BAD_REQUEST); }
+    private static ResponseStatusException conflict() { return new ResponseStatusException(HttpStatus.CONFLICT); }
+    private static ResponseStatusException missing() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
 
     private long operator(Jwt jwt) {
         return db.sql("SELECT actor FROM intake_operators WHERE issuer=:issuer AND subject=:subject")
-                .param("issuer",jwt.getIssuer().toString()).param("subject",jwt.getSubject()).query(Long.class)
-                .optional().orElseThrow(()->new ResponseStatusException(HttpStatus.FORBIDDEN));
+                .param("issuer", jwt.getIssuer().toString()).param("subject", jwt.getSubject()).query(Long.class)
+                .optional().orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN));
     }
 
-    private Map<String,List<Column>> catalog(String profile) {
-        if (!PROFILE.equals(profile)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        Map<String,List<Column>> tables=new TreeMap<>();
-        try (var source=DriverManager.getConnection(URL,"retail_reader",password)) {
-            source.setReadOnly(true);
-            source.setAutoCommit(false);
-            for (var table:FIELDS.entrySet()) {
-                // All identifiers are server-defined. Validate access without returning business rows.
-                String query="SELECT "+String.join(",",table.getValue())+" FROM trade."+table.getKey()+" LIMIT 0";
-                try (var statement=source.createStatement(); var result=statement.executeQuery(query)) {
-                    var meta=result.getMetaData();
-                    var fields=new ArrayList<Column>();
-                    for (int i=1;i<=meta.getColumnCount();i++)
-                        fields.add(new Column(meta.getColumnName(i),meta.getColumnTypeName(i)));
-                    tables.put(table.getKey(),fields);
-                }
-            }
-            return tables;
-        } catch (SQLException failed) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+    private long writer(Jwt jwt) {
+        // AccessController serializes grant changes on this same row.
+        db.sql("SELECT id FROM workspace WHERE slug='retail' FOR SHARE").query(Long.class).single();
+        return operator(jwt);
+    }
+
+    private Binding lockConnection(long id) {
+        return db.sql("""
+                SELECT profile,profile_hash,enabled,revision FROM intake_connection WHERE id=:id FOR NO KEY UPDATE
+                """).param("id", id).query(Binding.class).optional().orElseThrow(IntakeController::missing);
+    }
+
+    private IntakeProfiles.Profile active(Binding connection) {
+        if (!connection.enabled()) throw conflict();
+        return profiles.bound(connection.profile(), connection.profileHash());
+    }
+
+    private static String name(String value) {
+        if (value == null || value.isBlank() || value.length() > 50 || value.chars().anyMatch(Character::isISOControl))
+            throw badRequest();
+        return value.strip();
+    }
+
+    private Map<String,String> mapping(ResultSet rs) throws SQLException {
+        try {
+            return json.readValue(rs.getString("mapping"), new TypeReference<>() {});
+        } catch (JsonProcessingException invalid) {
+            throw new IllegalStateException(invalid);
         }
     }
 
     @PostMapping("/test")
-    Map<String,List<Column>> test(@AuthenticationPrincipal Jwt jwt,@RequestBody Registration input) {
+    Map<String,List<IntakeProfiles.Column>> test(@AuthenticationPrincipal Jwt jwt, @RequestBody Registration input) {
         operator(jwt);
-        return catalog(input.profile());
+        return profiles.select(input.profile()).catalog();
     }
 
     @GetMapping
-    Directory list(@AuthenticationPrincipal Jwt jwt) {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Directory list(@AuthenticationPrincipal Jwt jwt) {
         operator(jwt);
-        var connections=db.sql("SELECT id,name,profile,enabled FROM intake_connection ORDER BY id DESC")
+        var connections = db.sql("SELECT id,name,profile,enabled FROM intake_connection ORDER BY id DESC")
                 .query(Source.class).list();
-        var jobs=db.sql("""
-            SELECT id,connection_id,source_table,'intake_stage.snapshot_'||replace(request_key::text,'-','') AS target,
-                   status,row_count,error_code,created_at,finished_at,mapping FROM intake_job ORDER BY id DESC LIMIT 30
-            """).query((rs,i)->{
-                try {
-                    return new Job(rs.getLong("id"),rs.getLong("connection_id"),rs.getString("source_table"),
-                            rs.getString("target"),rs.getString("status"),rs.getObject("row_count",Long.class),
-                            rs.getString("error_code"),rs.getObject("created_at",OffsetDateTime.class),
-                            rs.getObject("finished_at",OffsetDateTime.class),json.readValue(rs.getString("mapping"),Map.class));
-                } catch (JsonProcessingException badData) { throw new IllegalStateException(badData); }
-            }).list();
-        return new Directory(connections,jobs);
+        var plans = db.sql("""
+                SELECT p.*, last_job.id AS last_job_id, last_job.status AS last_status
+                FROM intake_plan p LEFT JOIN LATERAL (
+                    SELECT id,status FROM intake_job WHERE plan_id=p.id ORDER BY id DESC LIMIT 1
+                ) last_job ON true ORDER BY p.id DESC
+                """).query((rs,i) -> new Plan(rs.getLong("id"), rs.getString("name"), rs.getLong("connection_id"),
+                rs.getString("source_table"), mapping(rs), rs.getInt("interval_hours"), rs.getBoolean("enabled"),
+                rs.getLong("revision"), rs.getObject("next_run_at", OffsetDateTime.class),
+                rs.getObject("last_job_id", Long.class), rs.getString("last_status"))).list();
+        var jobs = db.sql("""
+                SELECT id,connection_id,source_table,'intake_stage.snapshot_'||replace(request_key::text,'-','') AS target,
+                       status,row_count,error_code,created_at,finished_at,mapping,plan_id,scheduled_for
+                FROM intake_job ORDER BY id DESC LIMIT 30
+                """).query((rs,i) -> new Job(rs.getLong("id"), rs.getLong("connection_id"), rs.getString("source_table"),
+                rs.getString("target"), rs.getString("status"), rs.getObject("row_count", Long.class),
+                rs.getString("error_code"), rs.getObject("created_at", OffsetDateTime.class),
+                rs.getObject("finished_at", OffsetDateTime.class), mapping(rs), rs.getObject("plan_id", Long.class),
+                rs.getObject("scheduled_for", OffsetDateTime.class))).list();
+        return new Directory(profiles.labels(), connections, plans, jobs);
     }
 
     @PostMapping("/connections")
-    Source register(@AuthenticationPrincipal Jwt jwt,@RequestBody Registration input) {
-        long actor=operator(jwt);
-        if (input.name()==null || input.name().isBlank() || input.name().length()>50
-                || input.name().chars().anyMatch(Character::isISOControl))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        catalog(input.profile());
+    Source register(@AuthenticationPrincipal Jwt jwt, @RequestBody Registration input) {
+        long actor = operator(jwt);
+        String name = name(input.name());
+        var profile = profiles.select(input.profile());
+        profile.catalog();
         return db.sql("""
-            INSERT INTO intake_connection(name,profile,actor)
-            SELECT :name,:profile,actor FROM intake_operators WHERE actor=:actor
-            ON CONFLICT DO NOTHING RETURNING id,name,profile,enabled
-            """).param("actor",actor).param("name",input.name().strip()).param("profile",PROFILE)
-                .query(Source.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.CONFLICT));
+                INSERT INTO intake_connection(name,profile,profile_hash,actor)
+                SELECT :name,:profile,:hash,actor FROM intake_operators WHERE actor=:actor
+                ON CONFLICT DO NOTHING RETURNING id,name,profile,enabled
+                """).param("actor", actor).param("name", name).param("profile", profile.id()).param("hash", profile.hash())
+                .query(Source.class).optional().orElseThrow(IntakeController::conflict);
     }
 
     @PostMapping("/enabled")
-    Source toggle(@AuthenticationPrincipal Jwt jwt,@RequestBody Switch input) {
-        long actor=operator(jwt);
-        if (input.enabled()==null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        if (input.enabled()) catalog(PROFILE);
+    @Transactional
+    public Source toggle(@AuthenticationPrincipal Jwt jwt, @RequestBody Switch input) {
+        long actor = writer(jwt);
+        if (input.enabled() == null) throw badRequest();
+        Binding binding = lockConnection(input.connectionId());
+        if (input.enabled()) profiles.bound(binding.profile(), binding.profileHash()).catalog();
+        if (!input.enabled()) {
+            db.sql("""
+                    UPDATE intake_plan SET enabled=false,next_run_at=NULL,revision=revision+1
+                    WHERE connection_id=:id AND enabled
+                    """).param("id", input.connectionId()).update();
+        }
         return db.sql("""
-            UPDATE intake_connection SET enabled=:enabled, actor=:actor, changed_at=clock_timestamp()
-            WHERE id=:id AND EXISTS (SELECT 1 FROM intake_operators WHERE actor=:actor)
-            RETURNING id,name,profile,enabled
-            """).param("actor",actor).param("id",input.connectionId()).param("enabled",input.enabled())
-                .query(Source.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+                UPDATE intake_connection SET enabled=:enabled, actor=:actor, changed_at=clock_timestamp(),
+                    revision=revision+(enabled<>:enabled)::int
+                WHERE id=:id RETURNING id,name,profile,enabled
+                """).param("actor", actor).param("id", input.connectionId()).param("enabled", input.enabled())
+                .query(Source.class).single();
     }
 
     @PostMapping("/jobs")
-    Map<String,Long> create(@AuthenticationPrincipal Jwt jwt,@RequestBody Task task) throws JsonProcessingException {
-        long actor=operator(jwt);
-        var m=task.mapping();
-        if (task.requestKey()==null || task.sourceTable()==null || !FIELDS.containsKey(task.sourceTable())
-                || m==null || m.isEmpty() || !FIELDS.get(task.sourceTable()).containsAll(m.keySet())
-                || new HashSet<>(m.values()).size()!=m.size()
-                || m.values().stream().anyMatch(v->v==null || !v.matches("[a-z][a-z0-9_]{0,47}") || RESERVED.contains(v)))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        String mapping=json.writeValueAsString(m);
-        var id=db.sql("""
-            INSERT INTO intake_job(connection_id,actor,source_table,mapping,request_key)
-            SELECT c.id,:actor,:table,CAST(:mapping AS jsonb),:key FROM intake_connection c
-            WHERE c.id=:id AND enabled AND EXISTS (SELECT 1 FROM intake_operators WHERE actor=:actor)
-            ON CONFLICT (request_key) DO UPDATE SET request_key=excluded.request_key
-            WHERE intake_job.actor=excluded.actor AND intake_job.connection_id=excluded.connection_id
-              AND intake_job.mapping=excluded.mapping AND intake_job.source_table=excluded.source_table
-            RETURNING id
-            """).param("actor",actor).param("id",task.connectionId()).param("table",task.sourceTable())
-                .param("mapping",mapping).param("key",task.requestKey()).query(Long.class).optional()
-                .orElseThrow(()->new ResponseStatusException(HttpStatus.CONFLICT));
-        return Map.of("id",id);
+    @Transactional
+    public Map<String,Long> create(@AuthenticationPrincipal Jwt jwt, @RequestBody Task task) throws JsonProcessingException {
+        long actor = writer(jwt);
+        if (task.requestKey() == null) throw badRequest();
+        var connection = lockConnection(task.connectionId());
+        active(connection).validateMapping(task.sourceTable(), task.mapping());
+        return queue(actor, task, connection.revision(), null, null);
+    }
+
+    private Map<String,Long> queue(long actor, Task task, long connectionRevision, Long plan, Long revision)
+            throws JsonProcessingException {
+        var params = new java.util.HashMap<String,Object>();
+        params.put("actor", actor);
+        params.put("id", task.connectionId());
+        params.put("connectionRevision", connectionRevision);
+        params.put("table", task.sourceTable());
+        params.put("mapping", json.writeValueAsString(task.mapping()));
+        params.put("key", task.requestKey());
+        params.put("plan", plan);
+        params.put("revision", revision);
+        db.sql("""
+                INSERT INTO intake_job(connection_id,connection_revision,actor,source_table,mapping,request_key,plan_id,plan_revision)
+                VALUES (:id,:connectionRevision,:actor,:table,CAST(:mapping AS jsonb),:key,:plan,:revision)
+                ON CONFLICT DO NOTHING
+                """).params(params).update();
+        // A pending job with a different key is a conflict, never an acknowledgement of this request.
+        long id = db.sql("""
+                SELECT id FROM intake_job
+                WHERE request_key=:key AND actor=:actor AND connection_id=:id AND connection_revision=:connectionRevision
+                  AND mapping=CAST(:mapping AS jsonb) AND source_table=:table AND scheduled_for IS NULL
+                  AND plan_id IS NOT DISTINCT FROM CAST(:plan AS bigint)
+                  AND plan_revision IS NOT DISTINCT FROM CAST(:revision AS bigint)
+                """).params(params).query(Long.class).optional().orElseThrow(IntakeController::conflict);
+        return Map.of("id", id);
+    }
+
+    @PostMapping("/plans")
+    @Transactional
+    public Map<String,Long> savePlan(@AuthenticationPrincipal Jwt jwt, @RequestBody SavePlan input)
+            throws JsonProcessingException {
+        long actor = writer(jwt);
+        String label = name(input.name());
+        if (input.requestKey() == null || input.intervalHours() == null
+                || !Set.of(0, 1, 6, 24).contains(input.intervalHours())) throw badRequest();
+        var profile = active(lockConnection(input.connectionId()));
+        profile.validateMapping(input.sourceTable(), input.mapping());
+        var params = Map.of("actor", actor, "name", label, "id", input.connectionId(), "table", input.sourceTable(),
+                "mapping", json.writeValueAsString(input.mapping()), "key", input.requestKey(), "hours", input.intervalHours());
+        var previous = db.sql("""
+                SELECT id FROM intake_plan WHERE request_key=:key AND created_by=:actor AND connection_id=:id
+                    AND name=:name AND source_table=:table AND mapping=CAST(:mapping AS jsonb) AND interval_hours=:hours
+                """).params(params).query(Long.class).optional();
+        if (previous.isPresent()) return Map.of("id", previous.get());
+        profile.catalog();
+        long id = db.sql("""
+                INSERT INTO intake_plan(name,request_key,connection_id,created_by,actor,source_table,mapping,
+                                        interval_hours,next_run_at)
+                VALUES (:name,:key,:id,:actor,:actor,:table,CAST(:mapping AS jsonb),:hours,
+                        CASE WHEN :hours>0 THEN statement_timestamp()+make_interval(hours => :hours) END)
+                ON CONFLICT DO NOTHING RETURNING id
+                """).params(params).query(Long.class).optional().orElseThrow(IntakeController::conflict);
+        return Map.of("id", id);
+    }
+
+    private long connectionFor(long planId) {
+        return db.sql("SELECT connection_id FROM intake_plan WHERE id=:id").param("id", planId)
+                .query(Long.class).optional().orElseThrow(IntakeController::missing);
+    }
+
+    @PostMapping("/plans/{id}/enabled")
+    @Transactional
+    public Map<String,Long> changePlan(@AuthenticationPrincipal Jwt jwt, @PathVariable long id,
+                                     @RequestBody ChangePlan change) {
+        long actor = writer(jwt);
+        if (change.revision() <= 0 || change.enabled() == null) throw badRequest();
+        var connection = lockConnection(connectionFor(id));
+        if (change.enabled()) active(connection).catalog();
+        int updated = db.sql("""
+                UPDATE intake_plan SET enabled=:enabled, revision=revision+1,
+                    actor=CASE WHEN :enabled THEN :actor ELSE actor END,
+                    next_run_at=CASE WHEN :enabled AND interval_hours>0
+                                     THEN statement_timestamp()+make_interval(hours => interval_hours) END
+                WHERE id=:id AND revision=:revision AND enabled<>:enabled
+                """).param("actor", actor).param("enabled", change.enabled()).param("id", id)
+                .param("revision", change.revision()).update();
+        if (updated != 1) throw conflict();
+        return Map.of("id", id);
+    }
+
+    @PostMapping("/plans/{id}/run")
+    @Transactional
+    public Map<String,Long> runPlan(@AuthenticationPrincipal Jwt jwt, @PathVariable long id,
+                                   @RequestBody RunPlan run) throws JsonProcessingException {
+        long actor = writer(jwt);
+        if (run.requestKey() == null || run.revision() <= 0) throw badRequest();
+        long connectionId = connectionFor(id);
+        var connection = lockConnection(connectionId);
+        var profile = active(connection);
+        Task task = db.sql("""
+                SELECT source_table,mapping FROM intake_plan p
+                WHERE id=:id AND revision=:revision AND enabled
+                  AND EXISTS (SELECT 1 FROM intake_operators u WHERE u.actor=p.actor)
+                FOR NO KEY UPDATE OF p
+                """).param("id", id).param("revision", run.revision())
+                .query((rs,i) -> new Task(connectionId, rs.getString("source_table"), mapping(rs), run.requestKey()))
+                .optional().orElseThrow(IntakeController::conflict);
+        profile.validateMapping(task.sourceTable(), task.mapping());
+        return queue(actor, task, connection.revision(), id, run.revision());
     }
 }

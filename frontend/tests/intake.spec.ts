@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 
 async function login(page: Page, user: string, password: string) {
@@ -19,6 +20,9 @@ test('source onboarding verifies live columns and enforces operator access',asyn
   const retail=await login(other,'demo-retail','LocalRetail!2026')
   expect((await other.request.get(root,{headers:retail})).status()).toBe(403)
   expect((await other.request.post(root+'/test',{headers:retail,data:{profile:'retail-trade'}})).status()).toBe(403)
+  for (const path of ['/plans', '/plans/1/run', '/plans/1/enabled']) {
+    expect((await other.request.post(root + path, { headers: retail, data: {} })).status()).toBe(403)
+  }
   await other.close()
   expect((await page.request.post(root+'/test',{headers,data:{profile:'other'}})).status()).toBe(400)
   await page.getByRole('link',{name:'数据源管理'}).click()
@@ -77,4 +81,109 @@ test('isolated intake creates an idempotent mapped snapshot and disables connect
   await page.getByText('确认停用',{exact:true}).click()
   await expect(page.getByRole('status')).toContainText('已停用')
   expect((await post(data)).status()).toBe(409)
+})
+
+test('inventory plans bind the source, coalesce missed slots and keep pause decisions', async ({ page }) => {
+  test.skip(process.env.COMPOSE_PROJECT_NAME !== 'platform-sql-acceptance' ||
+    process.env.APP_URL !== 'http://localhost:5198', 'Disposable stack only')
+  test.setTimeout(80000)
+  await page.setViewportSize({ width: 1440, height: 1060 })
+  const headers = await login(page, 'demo-owner', 'LocalOwner!2026')
+  const root = '/api/v1/intake'
+  const post = (path: string, data: object) => page.request.post(root + path, { headers, data })
+  const read = async () => (await page.request.get(root, { headers })).json()
+  const sql = (db: string, command: string) => execFileSync('docker', ['compose', 'exec', '-T', 'postgres',
+    'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-U', 'local_admin', '-d', db, '-c', command], { cwd: '..', encoding: 'utf8' }).trim()
+  const initial = await read()
+  expect(initial.profiles.map((p: { id: string }) => p.id)).toEqual(['retail-trade', 'retail-inventory'])
+  for (const profile of initial.profiles) {
+    expect(Object.keys(profile).sort()).toEqual(['id', 'name', 'schema', 'tables'])
+  }
+  const suffix = randomUUID().slice(0, 8)
+  const name = '每日库存 ' + suffix
+  await page.getByRole('link', { name: '数据源管理' }).click()
+  await page.getByRole('button', { name: '数据源接入' }).click()
+  await page.getByLabel('连接预设').selectOption('retail-inventory')
+  await page.getByLabel('连接名称').fill('仓储 ' + suffix)
+  await page.getByRole('button', { name: '测试连接' }).click()
+  await expect(page.getByRole('status')).toContainText('连接正常')
+  await expect(page.getByRole('button', { name: /库存记录/ })).toBeVisible()
+  await page.getByRole('button', { name: '登记连接', exact: true }).click()
+  await expect(page.getByRole('status')).toContainText('已登记')
+  await page.getByLabel('on_hand 目标列').fill('units')
+  await page.getByRole('checkbox', { name: 'available' }).uncheck()
+  await page.getByRole('button', { name: '保存为计划' }).click()
+  await page.getByLabel('计划名称').fill(name)
+  await page.getByLabel('执行频率').selectOption('24')
+  const saving = page.waitForResponse(r => r.url().endsWith(root + '/plans'))
+  await page.getByRole('button', { name: '确认保存' }).click()
+  const response = await saving
+  expect(response.status(), await response.text()).toBe(200)
+  const { id } = await response.json()
+  const data = response.request().postDataJSON()
+  const plan = page.getByRole('article', { name })
+  const current = async () => (await read()).plans.find((p: { id: number }) => p.id === id)
+  const first = await current()
+  expect(first).toMatchObject({ revision: 1, enabled: true, lastJobId: null, intervalHours: 24 })
+  expect(first.nextRunAt).toBeTruthy()
+  expect(await (await post('/plans', data)).json()).toEqual({ id })
+  expect((await post('/plans', { ...data, intervalHours: 6 })).status()).toBe(409)
+  expect((await post('/plans', { ...data, intervalHours: 17 })).status()).toBe(400)
+  expect((await post('/plans', { ...data, sourceTable: 'refunds', mapping: { refund_id: 'id' } })).status()).toBe(400)
+  expect((await post('/jobs', { ...data, mapping: { other: 'other' } })).status()).toBe(400)
+  const run = '/plans/' + id + '/run'
+  await plan.getByRole('button', { name: '立即执行' }).click()
+  const executing = page.waitForResponse(r => r.url().endsWith(root + run))
+  await page.getByRole('button', { name: '确认执行' }).click()
+  const accepted = await executing
+  expect(accepted.status(), await accepted.text()).toBe(200)
+  const request = accepted.request().postDataJSON()
+  expect(await (await post(run, request)).json()).toEqual(await accepted.json())
+  expect((await post('/jobs', { ...data, requestKey: request.requestKey })).status()).toBe(409)
+  await expect(plan).toContainText('同步成功', { timeout: 15000 })
+  const job = (await read()).jobs.find((j: { planId: number }) => j.planId === id)
+  expect(job).toMatchObject({ sourceTable: 'stock', rowCount: 4, scheduledFor: null })
+  expect(job.target).toMatch(/^intake_stage\.snapshot_[a-f0-9]{32}$/)
+  expect(sql('warehouse', `SELECT sum(units),sum(units*unit_price),count(distinct stock_date) FROM ${job.target}`))
+    .toBe('36|1420.20|1')
+  expect(sql('warehouse', `SELECT count(*) FROM information_schema.columns WHERE table_schema='intake_stage'
+    AND table_name='${job.target.split('.')[1]}' AND column_name IN ('available','on_hand')`)).toBe('0')
+  expect((await current()).nextRunAt).toBe(first.nextRunAt)
+
+  // Move only this plan's cursor. The real worker must pick one slot and preserve the cadence.
+  sql('platform', `UPDATE intake_plan SET next_run_at=statement_timestamp()-interval '74 hours' WHERE id=${id}`)
+  await expect.poll(() => sql('platform', `SELECT count(*) FROM intake_job j JOIN intake_plan p ON p.id=j.plan_id
+    WHERE p.id=${id} AND j.status='SUCCEEDED' AND j.scheduled_for=p.next_run_at-interval '24 hours'
+      AND p.next_run_at>now() AND j.scheduled_for<=now()`), { timeout: 18000 }).toBe('1')
+  expect(sql('platform', 'SELECT count(*) FROM intake_job WHERE plan_id=' + id)).toBe('2')
+  await page.getByRole('button', { name: '刷新记录' }).click()
+  const row = page.locator('details').filter({ hasText: name }).first()
+  await expect(row).toContainText('定时')
+  await row.locator('summary').click()
+  await row.getByRole('button', { name: '复用映射' }).click()
+  await expect(page.getByLabel('执行频率')).toHaveValue('24')
+  await expect(page.getByLabel('on_hand 目标列')).toHaveValue('units')
+  await expect(page.getByRole('checkbox', { name: 'available' })).not.toBeChecked()
+  if (process.env.PREVIEW_DIR) await page.screenshot({ path: process.env.PREVIEW_DIR + '/intake-plans.png', fullPage: true })
+  await plan.getByRole('button', { name: '暂停计划' }).click()
+  await page.getByRole('button', { name: '确认暂停' }).click()
+  await expect(plan).toContainText('已暂停')
+  expect((await current()).nextRunAt).toBeNull()
+  expect((await post(run, { revision: 2, requestKey: randomUUID() })).status()).toBe(409)
+  expect((await post('/plans/' + id + '/enabled', { enabled: true, revision: 1 })).status()).toBe(409)
+  await plan.getByRole('button', { name: '启用计划' }).click()
+  await page.getByRole('button', { name: '确认启用' }).click()
+  await expect(plan).toContainText('已启用')
+  expect((await post(run, { revision: 1, requestKey: randomUUID() })).status()).toBe(409)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+  await page.getByRole('button', { name: '停用连接' }).click()
+  await expect(page.getByRole('dialog')).toContainText('暂停 1 个已启用计划')
+  await page.getByRole('button', { name: '确认停用' }).click()
+  await expect(plan).toContainText('连接已停用')
+  await expect(plan.getByRole('button', { name: '启用计划' })).toBeDisabled()
+  await page.getByRole('button', { name: '启用连接' }).click()
+  await expect(plan.getByRole('button', { name: '启用计划' })).toBeEnabled()
+  expect(await current()).toMatchObject({ enabled: false, revision: 4, nextRunAt: null })
+  await expect(plan.getByRole('button', { name: '立即执行' })).toBeDisabled()
 })

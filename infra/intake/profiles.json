@@ -1,0 +1,61 @@
+[
+  {
+    "id": "retail-trade",
+    "name": "零售交易库",
+    "host": "retail-source",
+    "port": 5432,
+    "database": "retail_source",
+    "schema": "trade",
+    "user": "retail_reader",
+    "passwordEnv": "RETAIL_SOURCE_PASSWORD",
+    "tables": {
+      "payments": {
+        "name": "支付记录",
+        "columns": {
+          "payment_id": "text",
+          "order_id": "text",
+          "store_id": "text",
+          "currency": "text",
+          "status": "text",
+          "event_at": "timestamptz",
+          "amount_minor": "int8"
+        }
+      },
+      "refunds": {
+        "name": "退款记录",
+        "columns": {
+          "refund_id": "text",
+          "payment_id": "text",
+          "currency": "text",
+          "status": "text",
+          "succeeded_at": "timestamptz",
+          "delivered_at": "timestamptz",
+          "amount_minor": "int8"
+        }
+      }
+    }
+  },
+  {
+    "id": "retail-inventory",
+    "name": "零售库存库",
+    "host": "retail-source",
+    "port": 5432,
+    "database": "retail_source",
+    "schema": "inventory",
+    "user": "retail_reader",
+    "passwordEnv": "RETAIL_SOURCE_PASSWORD",
+    "tables": {
+      "stock": {
+        "name": "库存记录",
+        "columns": {
+          "sku": "text",
+          "store_id": "text",
+          "on_hand": "int4",
+          "unit_price": "numeric",
+          "available": "bool",
+          "stock_date": "date"
+        }
+      }
+    }
+  }
+]

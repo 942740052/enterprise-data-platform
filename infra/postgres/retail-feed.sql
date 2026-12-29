@@ -74,4 +74,24 @@ ON trade.refunds FOR EACH ROW EXECUTE FUNCTION trade.capture_change(
 );
 
 GRANT SELECT ON trade.feed_head, trade.changes TO retail_reader;
+
+-- A second, independent read-only profile. Inventory is outside the trade feed.
+CREATE SCHEMA IF NOT EXISTS inventory;
+CREATE TABLE IF NOT EXISTS inventory.stock (
+    sku text NOT NULL,
+    store_id text NOT NULL,
+    on_hand integer NOT NULL CHECK (on_hand >= 0),
+    unit_price numeric(12,2) NOT NULL CHECK (unit_price >= 0),
+    available boolean NOT NULL,
+    stock_date date NOT NULL,
+    PRIMARY KEY (sku, store_id)
+);
+INSERT INTO inventory.stock (sku, store_id, on_hand, unit_price, available, stock_date)
+VALUES ('SKU-101', 'A', 18, 29.90, true,  '2026-11-02'),
+       ('SKU-101', 'B',  0, 29.90, false, '2026-11-02'),
+       ('SKU-202', 'A',  7, 49.00, true,  '2026-11-02'),
+       ('SKU-202', 'B', 11, 49.00, true,  '2026-11-02')
+ON CONFLICT (sku, store_id) DO NOTHING;
+GRANT USAGE ON SCHEMA inventory TO retail_reader;
+GRANT SELECT ON inventory.stock TO retail_reader;
 COMMIT;

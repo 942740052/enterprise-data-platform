@@ -94,6 +94,8 @@ services:
     <<: *pipeline-runtime
     entrypoint: [python, -u, backfill.py]
     command: []
+    volumes:
+      - ./infra/intake/profiles.json:/etc/platform/intake.json:ro
     environment:
       <<: *pipeline-env
       PLATFORM_HOST: postgres
@@ -182,6 +184,8 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    volumes:
+      - ./infra/intake/profiles.json:/etc/platform/intake.json:ro
     environment:
       SPRING_PROFILES_ACTIVE: local
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/platform

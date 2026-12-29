@@ -21,7 +21,8 @@ public class ApiSecurity {
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/intake").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/intake/test", "/api/v1/intake/connections",
-                                "/api/v1/intake/enabled", "/api/v1/intake/jobs").authenticated()
+                                "/api/v1/intake/enabled", "/api/v1/intake/jobs", "/api/v1/intake/plans",
+                                "/api/v1/intake/plans/*/enabled", "/api/v1/intake/plans/*/run").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/v1/session", "/api/v1/workspaces",
                                 "/api/v1/metric-datasets", "/api/v1/pipeline-runs", "/api/v1/flow/events", "/api/v1/assets", "/api/v1/overview",
                                 "/api/v1/quality/results", "/api/v1/releases", "/api/v1/operations",
