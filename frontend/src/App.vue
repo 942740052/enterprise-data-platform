@@ -198,6 +198,12 @@ function move(direction: number) {
   document.getElementById('destination-' + cursor.value)?.scrollIntoView({ block: 'nearest' })
 }
 function shortcut(event: KeyboardEvent) {
+  if (event.key === 'Escape' && palette.value?.open && !event.isComposing) {
+    // A search input otherwise consumes the first Escape to clear its text.
+    event.preventDefault()
+    palette.value.close()
+    return
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && state.value === 'ready' && route.value.page !== 'screen') {
     event.preventDefault()
     if (palette.value?.open) palette.value.close()
