@@ -97,6 +97,7 @@ let previewWorker: Worker | undefined
 let previewTimeout: number
 function stopPreview() {
   previewWorker?.terminate()
+  previewWorker = undefined
   window.clearTimeout(previewTimeout)
   reading.value = false
 }
@@ -391,7 +392,7 @@ onUnmounted(() => {
     </nav>
     <div ref="notice">
       <p v-if="error" role="alert">{{ error }}</p>
-      <p v-else-if="message" role="status">{{ message }}</p>
+      <p v-else-if="message && !(csvMode && fileResult && fileResult.status !== 'QUEUED')" role="status">{{ message }}</p>
     </div>
     <section v-show="csvMode" class="panel file-box" aria-label="CSV 文件导入">
       <h2>导入业务数据</h2>
@@ -560,7 +561,9 @@ onUnmounted(() => {
       <p v-if="!directory.jobs.length" class="intro">尚未创建接入任务。</p>
       <details v-for="j in directory.jobs" :key="j.id">
         <summary>
-          #{{ j.id }} · {{ connections.get(j.connectionId)?.name }} / {{ connections.get(j.connectionId)?.profile === 'csv-upload' ? 'CSV 文件' : j.sourceTable }}
+          #{{ j.id }} ·
+          <template v-if="connections.get(j.connectionId)?.profile === 'csv-upload'">{{ connections.get(j.connectionId)?.name.replace(/ · [a-f0-9]{8}$/, '') }} / 文件导入</template>
+          <template v-else>{{ connections.get(j.connectionId)?.name }} / {{ j.sourceTable }}</template>
           <span v-if="j.planId"> · {{ plans.get(j.planId)?.name ?? '计划 #' + j.planId }}</span>
           <b :class="j.status">{{ statuses[j.status] }} {{ j.rowCount !== null ? j.rowCount + ' 行' : '' }}</b>
           <small>{{ j.scheduledFor ? '定时' : j.planId ? '手动' : '单次' }} · {{ time(j.createdAt) }}</small>

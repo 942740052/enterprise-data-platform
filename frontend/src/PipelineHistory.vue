@@ -23,6 +23,7 @@ const diagnostics: Record<string, string> = {
   SOURCE_FILE_ROW_COUNT: '文件行数与清单不一致。核对导出内容和清单行数。',
   SOURCE_FILE_SIZE: '源文件超过单对象大小限制，需调整分区导出。',
   SOURCE_SCHEMA_INVALID: '字段或时间格式不符合源数据约定。',
+  SOURCE_CONFIGURATION: '请检查业务源配置、HTTPS 存储地址与归档桶名称。',
   SOURCE_COVERAGE_INVALID: '源记录或模型结果超出了声明的数据覆盖范围。',
   DBT_TEST_FAILED: 'dbt 数据质量规则未通过。上一发布版本仍可查询。',
   OUTSIDE_RANGE: '覆盖日期或补数申请范围外的数据发生变化，本次未发布。',

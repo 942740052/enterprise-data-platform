@@ -72,8 +72,11 @@ const formatTime = new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai',
 })
 const time = (v: string) => formatTime.format(new Date(v))
-const sourceLabel = (s: Source) => '#' + s.jobId + ' · ' + s.connectionName + ' / ' +
-  (s.sourceTable === 'upload' ? 'CSV 文件' : s.sourceTable) + ' · ' + time(s.finishedAt)
+const sourceLabel = (s: Source) => {
+  const file = s.sourceTable === 'upload' && / · [a-f0-9]{8}$/.test(s.connectionName)
+  const label = file ? s.connectionName.replace(/ · [a-f0-9]{8}$/, '') : s.connectionName + ' / ' + s.sourceTable
+  return '#' + s.jobId + ' · ' + label + ' · ' + time(s.finishedAt)
+}
 const fieldLabel = (f: Column) => f.field === f.label || /^column_\d+$/.test(f.field) ? f.label : f.label + ' → ' + f.field
 const allFields = computed(() => [
   ...main.value?.columns ?? [],

@@ -23,7 +23,7 @@ function redraw() {
     animationDuration: 200,
     color: ['#3268da', '#00988b', '#9155cf', '#d4871d'],
     grid: { top: 44, left: 10, right: 15, bottom: 12, containLabel: true },
-    legend: { type: 'scroll', left: 2, icon: 'roundRect', itemWidth: 12, itemHeight: 8, textStyle: { color: '#445a78' } },
+    legend: { type: 'scroll', top: 2, left: 2, right: 4, icon: 'roundRect', itemWidth: 12, itemHeight: 8, textStyle: { color: '#445a78' } },
     tooltip: {
       renderMode: 'richText', trigger: 'axis', confine: true,
       axisPointer: { type: bar ? 'shadow' : 'line', shadowStyle: { color: 'rgba(49, 101, 213, .05)' } },

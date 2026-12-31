@@ -19,8 +19,9 @@ BUCKET = os.getenv("RAW_BUCKET", "platform-raw")
 
 
 def client():
-    if os.getenv("PLATFORM_LIVE") == "1" and not os.environ["S3_ENDPOINT"].startswith("https://"):
-        raise InputRejected("SOURCE_CONFIGURATION", "HTTPS is required for object storage")
+    if os.getenv("PLATFORM_LIVE") == "1" and (
+            not os.getenv("S3_ENDPOINT", "").startswith("https://") or not os.getenv("RAW_BUCKET", "").strip()):
+        raise InputRejected("SOURCE_CONFIGURATION", "Set the HTTPS object storage endpoint and archive bucket")
     return boto3.client(
         "s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name=os.getenv("AWS_REGION", "us-east-1"),
         config=Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 2},
@@ -132,6 +133,13 @@ def record(warehouse, dataset, run_id, batch):
 
 
 def extract(warehouse, dataset, run_id, resnapshot):
+    if os.getenv("PLATFORM_LIVE") == "1":
+        required = {
+            "techops": ("TICKET_BUCKET", "TICKET_MANIFEST"),
+            "retail": ("SOURCE_HOST", "SOURCE_DATABASE", "SOURCE_USER", "RETAIL_SOURCE_PASSWORD"),
+        }
+        if any(not os.getenv(key, "").strip() for key in required.get(dataset.workspace, ())):
+            raise InputRejected("SOURCE_CONFIGURATION", "Missing live source settings")
     with closing(client()) as s3:
         archive = Archive(s3, dataset.workspace, dataset.key)
         previous = None if resnapshot else checkpoint(warehouse, dataset)
