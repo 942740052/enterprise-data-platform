@@ -71,8 +71,12 @@ test('standalone HTTPS, least privilege, workbook, CSV, report sharing and servi
   await page.getByLabel('选择 CSV 文件').setInputFiles('../.runtime/stage/acceptance.xlsx')
   const selectSheet = page.getByRole('combobox', { name: '工作表', exact: true })
   await expect(selectSheet).toBeVisible({ timeout: 10000 })
+  await expect(selectSheet).toHaveValue('空白页')
+  await expect(page.getByRole('alert')).toContainText('工作表')
+  await expect(page.getByRole('button', { name: '开始导入' })).toBeDisabled()
   await selectSheet.selectOption('部门')
   await expect(page.getByLabel('文件预览')).toContainText('物流部')
+  await expect(page.getByRole('alert')).toHaveCount(0)
   await page.getByRole('button', { name: '开始导入' }).click()
   await expect(page.getByText(/已导入 2 行/)).toBeVisible({ timeout: 18000 })
   const csv = '\uFEFF"编号",数量,日期\r\n001,4,2026-06-03\r\n001,7,2026-06-04\r\n002,20,2026-06-07\r\n'
@@ -138,6 +142,14 @@ test('standalone HTTPS, least privilege, workbook, CSV, report sharing and servi
   expect(edited.status()).toBe(200)
   expect((await asReader(view)).status()).toBe(404)
   await page.getByRole('link', { name: '数据源管理' }).click()
+  const snapshots = page.getByRole('region', { name: '接入快照' })
+  await snapshots.getByLabel('搜索数据源').fill('库存流水')
+  await expect(snapshots).toContainText('3 行')
+  await snapshots.getByRole('button', { name: '创建报表' }).click()
+  await expect(page.getByLabel('主表快照')).toHaveValue(String(jobId))
+  await page.getByRole('link', { name: '任务编排' }).click()
+  await page.getByRole('button', { name: '前往数据源接入' }).click()
+  await expect(page.getByLabel('选择 CSV 文件')).toBeVisible()
   const key = randomUUID()
   const send = (content: string) => page.request.post(root + '/files', {
     headers, multipart: { file: { ...file, buffer: Buffer.from(content) }, name: '库存流水', requestKey: key },

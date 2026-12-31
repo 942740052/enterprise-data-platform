@@ -1,4 +1,17 @@
 export type Status = 'SUCCEEDED' | 'FAILED' | 'RUNNING' | 'INTERRUPTED'
+export interface SnapshotSource {
+  jobId: number
+  planId: number | null
+  connectionName: string
+  sourceTable: string
+  rowCount: number
+  finishedAt: string
+}
+
+export function snapshotLabel(source: SnapshotSource) {
+  const file = source.sourceTable === 'upload' && / · [a-f0-9]{8}$/.test(source.connectionName)
+  return file ? source.connectionName.replace(/ · [a-f0-9]{8}$/, '') : source.connectionName + ' / ' + source.sourceTable
+}
 export interface Batch {
   workspaceId: string
   datasetId: string

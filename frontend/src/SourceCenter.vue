@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import type { Overview, Page, Source } from './operations'
+import { snapshotLabel, type Overview, type Page, type Source, type SnapshotSource } from './operations'
 import IntakeCenter from './IntakeCenter.vue'
 
 const props = defineProps<{
@@ -14,6 +14,39 @@ defineEmits<{
   inspect: [slug: string, panel: 'assets' | 'runs' | 'quality', batch?: number, dataset?: string]
 }>()
 const sources = ref<Source[]>([])
+const snapshots = ref<SnapshotSource[]>([])
+const snapshotMode = ref(false)
+const before = ref<number | null>(null)
+const snapshotError = ref(false)
+const fetching = ref(false)
+const snapshotQuery = ref('')
+const filtered = computed(() => snapshots.value.filter(s =>
+  ('#' + s.jobId + ' ' + snapshotLabel(s)).toLowerCase().includes(snapshotQuery.value.trim().toLowerCase())))
+async function loadSnapshots(append = false) {
+  if (fetching.value || !canIntake.value) return
+  fetching.value = true
+  snapshotError.value = false
+  if (!append) {
+    snapshots.value = []
+    before.value = null
+  }
+  try {
+    const page = await props.request<{ sources: SnapshotSource[], nextBefore: number | null }>(
+      '/api/v1/reports' + (append ? '?before=' + before.value : ''))
+    snapshots.value.push(...page.sources)
+    before.value = page.nextBefore
+  } catch {
+    snapshots.value = []
+    before.value = null
+    snapshotError.value = true
+  } finally {
+    fetching.value = false
+  }
+}
+function showSnapshots() {
+  snapshotMode.value = true
+  void loadSnapshots()
+}
 const canIntake = computed(()=>props.spaces.some(w=>w.slug==='retail' && w.canManageAccess && w.canManageReleases))
 const keyword = ref('')
 const picked = ref('')
@@ -38,6 +71,8 @@ async function refresh() {
   sources.value = []
   try {
     sources.value = (await props.request<Overview>('/api/v1/overview')).sources
+    if (canIntake.value && !sources.value.length) snapshotMode.value = true
+    if (snapshotMode.value) await loadSnapshots()
   } catch {
     failed.value = true
   } finally {
@@ -72,12 +107,34 @@ onMounted(() => { if (!props.intake || !canIntake.value) void refresh() })
 <template>
   <IntakeCenter v-if="intake && canIntake" :request="request" @close="$emit('intake', false)" @report="$emit('report', $event)" />
   <section v-else aria-label="数据源管理">
-    <header><h1 style="margin-right:auto">数据源管理</h1><button class="secondary" :disabled="loading" @click="refresh">刷新</button>
+    <header><h1 style="margin-right:auto">数据源管理</h1><button class="secondary" :disabled="loading || fetching" @click="refresh">刷新</button>
       <button v-if="canIntake" class="primary" @click="$emit('intake', true)">数据源接入</button>
     </header>
-    <p class="intro">按数据集查看接入记录和生效版本。时间均为北京时间，运行结果反映最近一次任务状态。</p>
+    <nav v-if="canIntake && sources.length" class="workspace-panels" aria-label="数据源类型">
+      <button :aria-pressed="!snapshotMode" @click="snapshotMode=false">指标数据集</button>
+      <button :aria-pressed="snapshotMode" @click="showSnapshots">接入快照</button>
+    </nav>
+    <p class="intro">{{ snapshotMode ? '查看成功导入的文件与数据库快照。正在执行或失败的任务可在「数据源接入」查看。' : '按数据集查看接入记录和生效版本。' }}时间均为北京时间。</p>
     <p v-if="loading" class="notice" role="status">正在读取数据源…</p>
     <p v-else-if="failed" class="notice" role="alert">数据源加载失败，请刷新重试。</p>
+    <section v-else-if="snapshotMode && canIntake" class="panel snapshots" aria-label="接入快照">
+      <header>
+        <h2>接入快照</h2>
+        <input type="search" v-model="snapshotQuery" aria-label="搜索数据源" placeholder="在已加载的快照中搜索名称或编号">
+      </header>
+      <p v-if="snapshotError" role="alert">暂时无法读取快照。请刷新重试或核实接入权限。</p>
+      <p v-else-if="!filtered.length && !fetching">
+        {{ snapshots.length ? '当前列表中没有匹配的快照。' : '还没有成功导入的快照。点击「数据源接入」上传文件或登记数据库。' }}
+        <button v-if="snapshotQuery" class="link" @click="snapshotQuery=''">清空搜索</button>
+      </p>
+      <div class="snapshot" v-for="s in filtered" :key="s.jobId">
+        <div><strong>{{ snapshotLabel(s) }}</strong><small>#{{ s.jobId }} · {{ time(s.finishedAt) }}</small></div>
+        <span>{{ s.rowCount.toLocaleString() }} 行</span>
+        <button class="secondary" @click="$emit('report', s.jobId)">创建报表</button>
+      </div>
+      <p v-if="fetching" role="status">正在读取快照…</p>
+      <button v-else-if="before !== null" class="link" @click="loadSnapshots(true)">加载更早快照</button>
+    </section>
     <div v-else class="layout">
       <div class="panel picker">
         <input v-model="keyword" type="search" aria-label="搜索数据源" placeholder="搜索空间、名称或来源类型">
@@ -122,6 +179,11 @@ section { font-size: 14px; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 h1 { font-size: 30px; }
 .intro { margin-bottom: 22px; }
+.snapshots { padding: 18px; display: grid; gap: 14px; overflow-wrap: anywhere; }
+.snapshots input { max-width: 330px; }
+.snapshot { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 14px; }
+.snapshot div { flex: 1 1 200px; }
+.snapshot small { margin-top: 5px; }
 .layout { display: grid; grid-template-columns: minmax(210px,25%) minmax(0,1fr); align-items: start; gap: 18px; }
 .picker { padding: 12px; display: grid; gap: 7px; }
 input { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }

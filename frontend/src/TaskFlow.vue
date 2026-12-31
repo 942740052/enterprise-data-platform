@@ -4,10 +4,11 @@ import type { Overview, Page, Source } from './operations'
 import FlowEditor from './FlowEditor.vue'
 
 const props = defineProps<{
-  spaces: { slug: string, name: string, canManageReleases: boolean }[]
+  spaces: { slug: string, name: string, canManageReleases: boolean, canManageAccess: boolean }[]
   request: <T>(path: string, init?: RequestInit) => Promise<T>
 }>()
-defineEmits<{ inspect: [slug: string, panel: 'quality' | 'runs', batch: number] }>()
+defineEmits<{ inspect: [slug: string, panel: 'quality' | 'runs', batch: number], intake: [] }>()
+const canIntake = computed(() => props.spaces.some(w => w.slug === 'retail' && w.canManageReleases && w.canManageAccess))
 const phases = ['extract','build','publish']
 const titles = ['数据接入','清洗与校验','版本发布']
 const labels = { SUCCEEDED:'成功', FAILED:'失败', INTERRUPTED:'中断', RUNNING:'运行中', WAIT:'等待上游', BLOCKED:'已阻塞' }
@@ -130,7 +131,7 @@ onUnmounted(()=>window.clearInterval(timer))
   <section aria-label="任务编排">
     <header>
       <h1>任务编排</h1>
-      <select v-model="pick" aria-label="任务数据集" :disabled="loading || editing" @change="live=false;load(false)">
+      <select v-if="sources.length" v-model="pick" aria-label="任务数据集" :disabled="loading || editing" @change="live=false;load(false)">
         <option v-for="s in sources" :key="key(s)" :value="key(s)">
           {{ spaces.find(w=>w.slug===s.dataset.workspaceId)?.name }} · {{ s.dataset.name }}
         </option>
@@ -141,6 +142,13 @@ onUnmounted(()=>window.clearInterval(timer))
     <FlowEditor v-if="editing && current" :dataset="current.dataset" :batches="runs" :request="request" @close="editing=false" />
     <p v-else-if="loading" role="status">正在读取运行记录…</p>
     <p v-else-if="error" role="alert">任务读取失败，请刷新重试。</p>
+    <div v-else-if="!sources.length" class="notice">
+      <p>当前空间尚未配置指标数据集。注册业务域并完成首次运行后，可在这里编排指标任务。</p>
+      <template v-if="canIntake">
+        <p>文件导入记录和 PostgreSQL 同步计划在「数据源接入」中管理。</p>
+        <button class="secondary" @click="$emit('intake')">前往数据源接入</button>
+      </template>
+    </div>
     <p v-else-if="!current || !run" class="notice">暂无任务运行记录。</p>
     <template v-else>
       <div class="panel">

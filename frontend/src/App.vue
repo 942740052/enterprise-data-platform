@@ -354,7 +354,8 @@ function refreshPage() {
           <p class="intro">选择业务域，查看已授权的指标与发布数据。</p>
         </div>
         <p v-if="!workspaces.length" class="notice" role="status">当前账号还没有工作空间权限，请联系空间管理员。</p>
-        <TaskFlow v-else-if="route.page === 'flow'" :spaces="managed" :request="request" @inspect="inspect" />
+        <TaskFlow v-else-if="route.page === 'flow'" :spaces="managed" :request="request" @inspect="inspect"
+          @intake="navigate({page:'sources', intake:true})" />
         <SqlWorkbench v-else-if="route.page === 'sql'" :spaces="querySpaces" :request="request" />
         <AccessCenter v-else-if="route.page === 'access'" :spaces="admins" :request="request" />
         <SharedReports v-else-if="route.page === 'shared'" :request="request" />
