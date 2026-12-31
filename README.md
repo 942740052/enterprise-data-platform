@@ -8,6 +8,7 @@
 
 ```powershell
 py ops/platformctl.py init
+py ops/platformctl.py preflight
 py ops/platformctl.py up
 py ops/platformctl.py status
 ```
@@ -20,6 +21,7 @@ py ops/platformctl.py status
 | 定时读取业务库 | 配置只读 PostgreSQL 预设和 CA → 测试并登记连接 → 映射字段 → 保存为计划 |
 | 分享给同事 | 用户权限 → 加入空间 → 报表设计 → 保存固定快照报表 → 管理共享，接收方在「共享报表」查看 |
 | 给其他项目调用 | 授权 `platform-reader` 后通过[后端客户端](examples/shared_reports.py)查询定向共享的统计结果 |
+| 核对两个系统的统计结果 | 从业务系统独立导出汇总 CSV，通过[共享报表对账工具](docs/11-业务联调与对账.md)核验分组、数值、版本与快照时效 |
 | 处理异常 | [告警中心](docs/10-告警通知.md) → 处置详情 → 确认并排查 → 核对恢复时间 |
 
 独立环境初始没有演示数据，私有设置和业务数据不会随源码发布。文件及通用 PostgreSQL 快照支持[分组汇总、关联和报表共享](docs/09-报表设计.md)。预定义交易和工单指标域需要按数据契约单独启用。接入管理员可对全部快照做统计，仅需查看结果的成员使用定向共享。

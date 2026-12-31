@@ -30,6 +30,7 @@ jobs:
           python -m pip install PyYAML jsonschema openpyxl
           python tests/verify_contracts.py
           python ops/platformctl.py --instance stage init --origin "$APP_URL"
+          python ops/platformctl.py --instance stage preflight
           python ops/platformctl.py --instance stage up
           python ops/platformctl.py --instance stage add-user analyst-test --email analyst@example.invalid
           python tests/stage_workbook.py
@@ -42,19 +43,31 @@ jobs:
       - name: Check TLS-enabled PostgreSQL intake
         run: |
           python tests/stage_source.py
+          python ops/platformctl.py --instance stage preflight
           python ops/platformctl.py --instance stage up
           python ops/platformctl.py --instance stage reset-password platform-owner
           cd frontend
           STAGE_TLS=1 npm run test:smoke -- live.spec.ts --workers=1
-      - name: Prove backup, clean restore and service authentication
+      - name: Reconcile PostgreSQL controls with the shared report before and after recovery
         run: |
+          report="$(cat .runtime/stage/inventory-report.id)"
+          reconcile() {
+            python examples/verify_shared_report.py --origin "$APP_URL" \
+              --secret-file ".runtime/$1/reader.secret" --ca ".runtime/$1/server.crt" \
+              --report "$report" --revision 1 --max-age-hours 24 \
+              --expected .runtime/stage/inventory-control.csv
+          }
+          reconcile stage
           python ops/platformctl.py --instance stage backup
+          python ops/platformctl.py verify-backup .runtime/stage/backups/*
           python ops/platformctl.py --instance restored restore .runtime/stage/backups/*
           test "$(docker exec edp-restored-postgres-1 psql -U platform_root -d platform -Atc 'SELECT count(*), count(content) FROM intake_file')" = "3|0"
           test "$(docker exec edp-restored-postgres-1 psql -U platform_root -d warehouse -Atc 'SELECT count(*), sum(row_count) FROM intake_stage.receipt')" = "3|7"
           python ops/platformctl.py --instance stage stop
+          docker stop edp-stage-source
+          python ops/platformctl.py --instance restored preflight
           python ops/platformctl.py --instance restored up
-          python examples/shared_reports.py --origin "$APP_URL" --secret-file .runtime/restored/reader.secret --ca .runtime/restored/server.crt
+          reconcile restored
       - name: Stop isolated services
         if: always()
         run: |

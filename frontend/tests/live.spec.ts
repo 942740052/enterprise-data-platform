@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 
 const isolated = process.env.LIVE_ACCEPTANCE === '1' && process.env.APP_URL === 'https://localhost:9443'
@@ -181,4 +181,26 @@ test('standalone HTTPS connects to TLS PostgreSQL and rejects a mismatched serve
     const list = await (await page.request.get(root, { headers })).json()
     return list.jobs.find((j: { id: number }) => j.id === id)?.rowCount
   }, { timeout: 16000 }).toBe(2)
+
+  // Leave a real fixed snapshot shared with the previously authorized client.
+  // The independent consumer will reconcile the same id before and after recovery.
+  const saved = await page.request.post('/api/v1/reports', { headers, data: {
+    name: '库存系统对账', definition: {
+      jobId: id, chart: 'TABLE', followLatest: false, dimension: 'code',
+      metrics: [{ name: 'stock', field: 'qty', op: 'SUM' }],
+    },
+  } })
+  expect(saved.status()).toBe(200)
+  const report = await saved.json()
+  expect(report.revision).toBe(1)
+  const path = '/api/v1/reports/' + report.id + '/shares'
+  const recipients = await (await page.request.get(path, { headers })).json()
+  const reader = recipients.people.find((p: { serviceAccount: boolean, name: string }) =>
+    p.serviceAccount && p.name === 'platform-reader')
+  expect(reader.granted).toBe(false)
+  const grant = await page.request.post(path, { headers, data: {
+    revision: report.revision, targetId: reader.id, granted: true, reason: '源库和恢复实例对账',
+  } })
+  expect(grant.status()).toBe(200)
+  writeFileSync('../.runtime/stage/inventory-report.id', String(report.id), { flag: 'wx' })
 })

@@ -45,6 +45,11 @@ if __name__ == "__main__":
            INSERT INTO inventory VALUES ('001',12),('002',7);
            GRANT SELECT ON inventory TO inventory_reader;
            """.encode())
+    # Independent control totals from the source, in a different order than the API.
+    with (path / "inventory-control.csv").open("xb") as target:
+        docker("exec", "edp-stage-source", "psql", "-X", "-U", "inventory_reader", "-d", "postgres",
+               "-v", "ON_ERROR_STOP=1", "-c", "COPY (SELECT code AS dimension, sum(quantity) AS stock "
+               "FROM inventory GROUP BY code ORDER BY code DESC) TO STDOUT WITH CSV HEADER", stdout=target)
     profile = dict(id="external", name="库存库", database="postgres", schema="public",
                    host="edp-stage-source", port=5432, user="inventory_reader", passwordEnv="INVENTORY_PASSWORD",
                    tables=dict(inventory=dict(name="库存", columns=dict(code="text", quantity="int4"))))

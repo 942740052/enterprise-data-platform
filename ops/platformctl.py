@@ -10,11 +10,18 @@ import re
 import secrets
 import shutil
 import ssl
+import stat
 import subprocess
 import sys
+import tempfile
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 import uuid
+
+if __package__:
+    from . import preflight
+else:
+    import preflight
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,8 +138,11 @@ class Deployment:
         env = self.path / "live.env"
         if not env.is_file():
             sys.exit("Initialize the instance first")
-        self.values = dict(line.split("=", 1) for line in env.read_text(encoding="utf-8").splitlines()
-                           if line and not line.startswith("#"))
+        try:
+            self.values = dict(line.split("=", 1) for line in env.read_text(encoding="utf-8").splitlines()
+                               if line.strip() and not line.lstrip().startswith("#"))
+        except (OSError, ValueError):
+            raise SystemExit("Cannot read live.env. Check encoding and KEY=value entries.") from None
         if self.values.get("EDP_INSTANCE") != instance:
             sys.exit("Instance directory and settings mismatch")
         self.command = ["docker", "compose", "--project-name", "edp-" + instance,
@@ -199,25 +209,88 @@ class Deployment:
 
     def backup(self):
         running = set(self.run("ps", "--status", "running", "--services",
-                               stdout=subprocess.PIPE, text=True).stdout.split())
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.split())
         if running != {"postgres", *WRITERS}:
             sys.exit("Start the deployment and wait for any one-off jobs to finish before backup")
         target = self.path / "backups" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        target.mkdir(parents=True, exist_ok=False)
         try:
-            self.run("stop", "-t", "30", *WRITERS)
-            for db in DATABASES:
-                with (target / (db + ".dump")).open("xb") as stream:
-                    self.run("exec", "-T", "postgres", "pg_dump", "-U", "platform_root",
-                             "-Fc", "-d", db, stdout=stream)
+            target.parent.mkdir(mode=0o700, exist_ok=True)
+            _backup_path(target.parent, directory=True)
+            if os.path.lexists(target):
+                sys.exit("Backup already exists at this timestamp")
             for name in SETTINGS:
-                shutil.copyfile(self.path / name, target / name)
-            files = {p.name: digest(p) for p in target.iterdir()}
-            (target / "manifest.json").write_text(json.dumps(files, indent=2), encoding="ascii")
-        finally:
-            self.run("up", "-d", "--no-build", "--wait", "--wait-timeout", "240")
+                _backup_path(self.path / name)
+            # Same filesystem as the final directory. Readers never see a partial timestamp.
+            with tempfile.TemporaryDirectory(dir=target.parent, prefix=".pending-") as folder:
+                stage = Path(folder)
+                try:
+                    self.run("stop", "-t", "30", *WRITERS, stderr=subprocess.PIPE)
+                    for db in DATABASES:
+                        with (stage / (db + ".dump")).open("xb") as stream:
+                            self.run("exec", "-T", "postgres", "pg_dump", "-U", "platform_root",
+                                     "-Fc", "-d", db, stdout=stream, stderr=subprocess.PIPE)
+                    for name in SETTINGS:
+                        shutil.copyfile(self.path / name, stage / name)
+                    files = {name: _backup_digest(stage, name) for name in BACKUP_FILES}
+                    (stage / "manifest.json").write_text(json.dumps(files, indent=2), encoding="ascii")
+                    stage.rename(target)
+                finally:
+                    self.run("up", "-d", "--no-build", "--wait", "--wait-timeout", "240",
+                             stderr=subprocess.PIPE)
+        except OSError:
+            raise SystemExit("Could not write backup. Check storage, permissions and service status.") from None
         self.check()
         print(f"Backup includes confidential configuration. Store it securely: {target}")
+
+
+BACKUP_FILES = (*SETTINGS, *(db + ".dump" for db in DATABASES))
+
+
+def _backup_path(path, *, directory=False):
+    info = path.lstat()
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not expected(info.st_mode)
+            or (os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)):
+        sys.exit("Backup requires ordinary directories and files, without links")
+    return info.st_size
+
+
+def _backup_digest(source, name):
+    path = source / name
+    _backup_path(path)
+    if name.endswith(".dump"):
+        # Basic pg_dump -Fc header checks only. A restore rehearsal is still necessary.
+        with path.open("rb") as stream:
+            header = stream.read(64)
+        if len(header) < 64 or not header.startswith(b"PGDMP\x01") or header[10] != 1:
+            sys.exit(f"Invalid PostgreSQL custom archive: {name}")
+    return digest(path)
+
+
+def _unique_manifest(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate manifest entry")
+    return result
+
+
+def verify_backup(source):
+    """Verify a trusted local archive without creating an instance or contacting Docker."""
+    try:
+        _backup_path(source, directory=True)
+        path = source / "manifest.json"
+        if _backup_path(path) > 65536:
+            sys.exit("Oversized backup manifest")
+        manifest = json.loads(path.read_text(encoding="ascii"), object_pairs_hook=_unique_manifest)
+        if (not isinstance(manifest, dict) or set(manifest) != set(BACKUP_FILES)
+                or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v)
+                       for v in manifest.values())):
+            sys.exit("Invalid or incomplete backup manifest")
+        for name in BACKUP_FILES:
+            if _backup_digest(source, name) != manifest[name]:
+                sys.exit(f"Backup checksum mismatch: {name}")
+    except (OSError, ValueError, RecursionError):
+        raise SystemExit("Unreadable or incomplete backup. Check files, manifest and permissions.") from None
 
 
 def ensure_unused(instance):
@@ -231,12 +304,9 @@ def ensure_unused(instance):
 
 
 def restore(instance, source):
+    verify_backup(source)
     ensure_unused(instance)
     path = RUNTIME / instance
-    manifest = json.loads((source / "manifest.json").read_text(encoding="ascii"))
-    expected = {*SETTINGS, *(db + ".dump" for db in DATABASES)}
-    if set(manifest) != expected or any(digest(source / name) != manifest[name] for name in expected):
-        sys.exit("Incomplete or corrupt backup")
     path.mkdir(mode=0o700, parents=True)
     marker = path / "restoring"
     marker.touch()
@@ -245,15 +315,19 @@ def restore(instance, source):
     for name in ("platform-realm.json", "profiles.json", "source-ca.crt"):
         (path / name).chmod(0o644)
     env = path / "live.env"
-    env.write_text(re.sub(r"(?m)^EDP_INSTANCE=.*$", "EDP_INSTANCE=" + instance,
-                          env.read_text(encoding="utf-8")), encoding="utf-8")
-    app = Deployment(instance)
-    app.run("up", "-d", "--wait", "--wait-timeout", "150", "postgres")
-    app.run("run", "--no-deps", "--rm", "-T", "warehouse-init")
+    try:
+        env.write_text(re.sub(r"(?m)^EDP_INSTANCE=.*$", "EDP_INSTANCE=" + instance,
+                              env.read_text(encoding="utf-8")), encoding="utf-8")
+        app = Deployment(instance)
+    except (OSError, ValueError):
+        raise SystemExit("Could not load restored deployment settings") from None
+    app.run("up", "-d", "--wait", "--wait-timeout", "150", "postgres", stderr=subprocess.PIPE)
+    app.run("run", "--no-deps", "--rm", "-T", "warehouse-init", stderr=subprocess.PIPE)
     for db in DATABASES:
         with (source / (db + ".dump")).open("rb") as stream:
             app.run("exec", "-T", "postgres", "pg_restore", "-U", "platform_root", "--clean",
-                    "--if-exists", "--exit-on-error", "--single-transaction", "-d", db, stdin=stream)
+                    "--if-exists", "--exit-on-error", "--single-transaction", "-d", db,
+                    stdin=stream, stderr=subprocess.PIPE)
     marker.unlink()
     print(f"Restored private databases for {instance}. Stop the old deployment before starting the new one.")
 
@@ -271,6 +345,10 @@ def main():
     init.add_argument("--key", type=Path)
     for action in ("up", "status", "stop", "backup"):
         commands.add_parser(action)
+    checks = commands.add_parser("preflight", help="Check local settings without starting services")
+    checks.add_argument("--production", action="store_true",
+                        help="Require an enterprise listener and more than 30 days of certificate validity")
+    commands.add_parser("verify-backup", help="Check a local backup offline").add_argument("backup", type=Path)
     commands.add_parser("restore").add_argument("backup", type=Path)
     commands.add_parser("run").add_argument("workspace", choices=["retail", "techops"])
     for action in ("add-user", "reset-password"):
@@ -286,11 +364,17 @@ def main():
     if args.action == "init":
         initialize(args, RUNTIME / args.instance)
         return
+    if args.action == "verify-backup":
+        verify_backup(args.backup)
+        print("Backup manifest, checksums and PostgreSQL archive headers verified.")
+        return
     if args.action == "restore":
         restore(args.instance, args.backup)
         return
     app = Deployment(args.instance)
-    if args.action == "up":
+    if args.action == "preflight":
+        preflight.run(app, SETTINGS, args.production)
+    elif args.action == "up":
         app.up()
     elif args.action == "status":
         app.run("ps")
