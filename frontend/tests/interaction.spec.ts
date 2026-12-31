@@ -59,6 +59,18 @@ test('metrics ranges, scope, trend, reset and empty asset search return to publi
   await owner(page, 'spaces&space=retail&view=metrics')
   const totals = page.getByLabel('区间合计')
   await expect(totals).toContainText('250.00')
+  const chart = page.locator('.trend-chart')
+  await expect(chart.locator('canvas')).toBeVisible()
+  // Measure the resize event itself, before ECharts adjusts its canvas.
+  await page.evaluate(() => {
+    window.addEventListener('resize', () => {
+      document.body.dataset.widthAtResize = String(document.documentElement.scrollWidth)
+    }, { once: true })
+  })
+  await page.setViewportSize({ width: 320, height: 800 })
+  await expect(page.locator('body')).toHaveAttribute('data-width-at-resize', '320')
+  await expect.poll(() => chart.evaluate(el => el.clientWidth - el.querySelector('canvas')!.clientWidth)).toBe(0)
+  await page.setViewportSize({ width: 1280, height: 800 })
   await page.getByRole('button', { name: '查看退款额趋势' }).click()
   await expect(page.getByLabel('图表指标')).toHaveValue('refund_amount@1')
   await page.getByLabel('图表指标').selectOption('net_receipts@1')

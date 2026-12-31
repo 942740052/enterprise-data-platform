@@ -224,7 +224,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; fon
 .metric-summary dd, .metric-table { font-variant-numeric: tabular-nums; }
 .trend-panel { padding: 15px 18px 8px; }
 .chart-metric { display: flex; align-items: center; gap: 8px; }
-.trend-chart { width: 100%; height: 225px; }
+/* The previous canvas size is still present until ResizeObserver runs. */
+.trend-chart { width: 100%; height: 225px; overflow: clip; }
 
 .metric-table { overflow-x: auto; }
 .metric-table table { width: 100%; border-collapse: collapse; white-space: nowrap; }

@@ -59,5 +59,5 @@ onUnmounted(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 
 <template>
-  <div ref="host" role="img" :aria-label="(kind === 'BAR' ? '柱状图' : '折线图') + '，精确值见下方明细表'" style="height:285px;min-width:0" />
+  <div ref="host" role="img" :aria-label="(kind === 'BAR' ? '柱状图' : '折线图') + '，精确值见下方明细表'" style="height:285px;min-width:0;overflow:clip" />
 </template>
