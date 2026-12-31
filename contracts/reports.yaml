@@ -1,0 +1,402 @@
+openapi: 3.1.0
+info:
+  title: 企业数据中台报表设计 API
+  version: 1.1.0
+  description: 仅 retail 空间的接入管理员个人账号可设计和共享报表。统计覆盖整个快照，不应用门店行级过滤。受邀成员或服务账号只能读取共享结果。
+paths:
+  /api/v1/reports:
+    get:
+      operationId: listStudioReports
+      summary: 查询我的报表与已成功的接入快照
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - in: query
+          name: before
+          description: 省略时从最新任务开始。翻页传入前页的 nextBefore，按任务编号降序，不包含该编号。
+          schema: { $ref: '#/components/schemas/PositiveId' }
+      responses:
+        '200':
+          description: 全部未归档个人报表及一页快照
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sources, nextBefore, reports]
+                properties:
+                  sources:
+                    type: array
+                    maxItems: 50
+                    items: { $ref: '#/components/schemas/Source' }
+                  nextBefore:
+                    type: [integer, 'null']
+                    format: int64
+                    minimum: 1
+                    description: null 表示已到末页
+                  reports:
+                    type: array
+                    items: { $ref: '#/components/schemas/Report' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    post:
+      operationId: saveStudioReport
+      summary: 校验并创建或更新个人报表配置
+      description: 保存前重新计算。创建时省略 id 和 revision，更新时两个都要提供。
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, definition]
+              dependentRequired:
+                id: [revision]
+                revision: [id]
+              properties:
+                id: { $ref: '#/components/schemas/PositiveId' }
+                revision: { $ref: '#/components/schemas/PositiveId' }
+                name: { $ref: '#/components/schemas/Name' }
+                definition: { $ref: '#/components/schemas/Definition' }
+      responses:
+        '200':
+          description: 包含新版本号的报表配置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Report' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Missing' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLong' }
+        '422': { $ref: '#/components/responses/NonUnique' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '504': { $ref: '#/components/responses/Timeout' }
+  /api/v1/reports/sources/{jobId}:
+    get:
+      operationId: describeStudioSource
+      summary: 按快照列顺序读取已映射的可用字段
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - in: path
+          name: jobId
+          required: true
+          schema: { $ref: '#/components/schemas/PositiveId' }
+      responses:
+        '200':
+          description: 快照及字段。选择字段时提交 field，页面展示 label。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [source, columns]
+                properties:
+                  source: { $ref: '#/components/schemas/Source' }
+                  columns:
+                    type: array
+                    minItems: 1
+                    items:
+                      type: object
+                      required: [field, label, type]
+                      properties:
+                        field: { $ref: '#/components/schemas/ColumnId' }
+                        label: { type: string }
+                        type: { enum: [numeric, int4, int8, text, bool, date, timestamptz] }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Missing' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '504': { $ref: '#/components/responses/Timeout' }
+  /api/v1/reports/preview:
+    post:
+      operationId: previewStudioReport
+      summary: 查询聚合结果，返回实际使用的快照编号
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Definition' }
+            example:
+              jobId: 7
+              followLatest: false
+              dimension: column_1
+              metrics: [{ name: 销售额, op: SUM, field: column_2 }]
+              chart: BAR
+      responses:
+        '200':
+          description: 按维度升序排列，空值排最后。指标结果使用十进制字符串避免精度损失。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [source, lookup, rows, truncated, queriedAt]
+                properties:
+                  source: { $ref: '#/components/schemas/Source' }
+                  lookup:
+                    oneOf:
+                      - $ref: '#/components/schemas/Source'
+                      - type: 'null'
+                  rows: { $ref: '#/components/schemas/ResultRows' }
+                  truncated: { type: boolean, description: 分组数超过 200 时为 true }
+                  queriedAt: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Missing' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLong' }
+        '422': { $ref: '#/components/responses/NonUnique' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '504': { $ref: '#/components/responses/Timeout' }
+  /api/v1/reports/{id}/archive:
+    post:
+      operationId: archiveStudioReport
+      summary: 从个人列表归档报表，保留配置历史与数据
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { $ref: '#/components/schemas/PositiveId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: { $ref: '#/components/schemas/PositiveId' }
+      responses:
+        '200':
+          description: 归档完成
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { $ref: '#/components/schemas/PositiveId' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/reports/{id}/shares:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { $ref: '#/components/schemas/PositiveId' }
+    get:
+      operationId: listReportRecipients
+      summary: 报表所有者查看可共享的其他空间成员与当前授权
+      security: [{ bearerJwt: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Recipients' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: 无本人可管理的对应报表 }
+        '409': { description: 仅限固定快照版本 }
+    post:
+      operationId: changeReportShare
+      summary: 共享或撤回当前版本的聚合结果，记录变更原因
+      description: 更新、归档、所有者失去接入权限或接收者离开空间时自动撤回。后续恢复身份不会恢复共享。
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, targetId, granted, reason]
+              properties:
+                revision: { $ref: '#/components/schemas/PositiveId' }
+                targetId: { $ref: '#/components/schemas/PositiveId' }
+                granted: { type: boolean }
+                reason: { type: string, minLength: 1, maxLength: 500, pattern: '\S' }
+      responses:
+        '200': { $ref: '#/components/responses/Recipients' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: 报表或接收者不可用 }
+        '409': { description: 版本过期、共享状态已改变或未固定快照 }
+  /api/v1/shared-reports:
+    get:
+      operationId: listReceivedReports
+      summary: 查询共享给当前账号的报表
+      security: [{ bearerJwt: [] }]
+      responses:
+        '200':
+          description: 按共享时间倒序，无授权时返回空数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, name, owner, revision, sharedAt]
+                  properties:
+                    id: { $ref: '#/components/schemas/PositiveId' }
+                    name: { $ref: '#/components/schemas/Name' }
+                    owner: { type: string }
+                    revision: { $ref: '#/components/schemas/PositiveId' }
+                    sharedAt: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/shared-reports/{id}:
+    get:
+      operationId: readReceivedReport
+      summary: 只读共享结果，使用已授权版本的固定定义计算
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { $ref: '#/components/schemas/PositiveId' }
+      responses:
+        '200':
+          description: 不包含源表、源字段、接入任务或报表定义
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, owner, revision, chart, columns, grouped, rows, truncated, queriedAt, snapshotAt]
+                properties:
+                  id: { $ref: '#/components/schemas/PositiveId' }
+                  name: { $ref: '#/components/schemas/Name' }
+                  owner: { type: string }
+                  revision: { $ref: '#/components/schemas/PositiveId' }
+                  chart: { enum: [BAR, LINE, TABLE] }
+                  columns: { type: array, minItems: 1, maxItems: 4, items: { type: string }, description: 按顺序排列的指标名称 }
+                  grouped: { type: boolean }
+                  rows: { $ref: '#/components/schemas/ResultRows' }
+                  truncated: { type: boolean }
+                  queriedAt: { type: string, format: date-time }
+                  snapshotAt: { type: string, format: date-time, description: 主表快照完成时间 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: 报表不可用或当前账号没有有效共享授权 }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLong' }
+        '422': { $ref: '#/components/responses/NonUnique' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '504': { $ref: '#/components/responses/Timeout' }
+components:
+  securitySchemes:
+    bearerJwt: { type: http, scheme: bearer, bearerFormat: JWT }
+  responses:
+    Recipients:
+      description: 当前报表版本与已加入空间的其他成员
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [revision, people]
+            properties:
+              revision: { $ref: '#/components/schemas/PositiveId' }
+              people:
+                type: array
+                items:
+                  type: object
+                  required: [id, name, serviceAccount, granted]
+                  properties:
+                    id: { $ref: '#/components/schemas/PositiveId' }
+                    name: { type: string }
+                    serviceAccount: { type: boolean }
+                    granted: { type: boolean }
+    Invalid: { description: 参数无效、字段未映射、类型不匹配或指标名称重复 }
+    Unauthorized: { description: 需要登录 }
+    Forbidden: { description: 需要 retail 空间的权限管理和发布管理权限，仅限个人账号 }
+    Missing: { description: 未找到成功快照，或指定任务不属于同步计划 }
+    Conflict: { description: 底表或配置不可用、名称重复、版本已变更或报表不属于当前用户 }
+    TooLong: { description: 分组字段值或指标结果超过 256 个字符 }
+    NonUnique: { description: 关联表有重复的非空匹配键 }
+    Busy: { description: 当前实例已达两个并发报表查询 }
+    Timeout: { description: 仓库查询超时 }
+  schemas:
+    ResultRows:
+      type: array
+      maxItems: 200
+      items:
+        type: object
+        required: [dimension, values]
+        properties:
+          dimension: { type: [string, 'null'], maxLength: 256 }
+          values:
+            type: array
+            minItems: 1
+            maxItems: 4
+            description: 每个结果值按报表指标顺序排列
+            items: { type: [string, 'null'], maxLength: 256 }
+    PositiveId: { type: integer, format: int64, minimum: 1 }
+    Name: { type: string, minLength: 1, maxLength: 80, description: 非空白名称，同一账号的未归档报表中唯一 }
+    ColumnId: { type: string, pattern: '^[a-z][a-z0-9_]{0,47}$' }
+    Field:
+      type: [string, 'null']
+      pattern: '^(lookup\.)?[a-z][a-z0-9_]{0,47}$'
+      description: 关联表字段在此使用 lookup. 前缀
+    Source:
+      type: object
+      required: [jobId, planId, connectionName, sourceTable, rowCount, finishedAt]
+      properties:
+        jobId: { $ref: '#/components/schemas/PositiveId' }
+        planId: { type: [integer, 'null'], format: int64, minimum: 1 }
+        connectionName: { type: string }
+        sourceTable: { type: string }
+        rowCount: { type: integer, format: int64, minimum: 0 }
+        finishedAt: { type: string, format: date-time }
+    Report:
+      type: object
+      required: [id, name, revision, updatedAt, definition]
+      properties:
+        id: { $ref: '#/components/schemas/PositiveId' }
+        name: { $ref: '#/components/schemas/Name' }
+        revision: { $ref: '#/components/schemas/PositiveId' }
+        updatedAt: { type: string, format: date-time }
+        definition: { $ref: '#/components/schemas/Definition' }
+    Definition:
+      type: object
+      required: [jobId, metrics, chart]
+      properties:
+        jobId: { $ref: '#/components/schemas/PositiveId' }
+        followLatest:
+          type: boolean
+          default: false
+          description: 仅主表可跟随同一计划、同一映射的最新成功任务
+        dimension:
+          $ref: '#/components/schemas/Field'
+          description: 省略或为 null 时计算全表。带时区时间戳按北京时间分日。
+        chart: { enum: [BAR, LINE, TABLE] }
+        metrics:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            type: object
+            required: [name, op]
+            properties:
+              name: { type: string, minLength: 1, maxLength: 40, description: 同一报表内唯一 }
+              op: { enum: [COUNT, DISTINCT, SUM, AVG, MIN, MAX] }
+              field: { $ref: '#/components/schemas/Field' }
+            if:
+              properties:
+                op: { const: COUNT }
+            then:
+              properties:
+                field: { type: 'null' }
+            else:
+              required: [field]
+              properties:
+                field: { type: string, description: DISTINCT 可选任意映射字段，其他计算要求数值列 }
+        join:
+          type: [object, 'null']
+          description: 固定快照左关联。双方字段类型必须相同，键名不含 lookup. 前缀，关联表非空键必须唯一。
+          required: [jobId, key, foreignKey]
+          properties:
+            jobId: { $ref: '#/components/schemas/PositiveId' }
+            key: { $ref: '#/components/schemas/ColumnId' }
+            foreignKey: { $ref: '#/components/schemas/ColumnId' }

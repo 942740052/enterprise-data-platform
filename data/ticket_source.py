@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 from hashlib import sha256
 import io
 import json
+import os
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -17,8 +18,8 @@ import ingest
 from snapshot_errors import InputRejected
 
 
-BUCKET = "techops-demo"
-MANIFEST = "tickets/current.json"
+BUCKET = os.getenv("TICKET_BUCKET", "techops-demo")
+MANIFEST = os.getenv("TICKET_MANIFEST", "tickets/current.json")
 COLUMNS = ("ticket_id", "team_id", "created_at", "resolved_at", "status")
 BUSINESS_TIME_ZONE = ZoneInfo("Asia/Shanghai")
 MAX_CSV_BYTES = 10 * 1024 * 1024

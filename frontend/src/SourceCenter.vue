@@ -4,12 +4,16 @@ import type { Overview, Page, Source } from './operations'
 import IntakeCenter from './IntakeCenter.vue'
 
 const props = defineProps<{
+  intake?: boolean
   spaces: { slug: string, name: string, canManageReleases:boolean, canManageAccess:boolean }[]
   request: <T>(path: string, init?: RequestInit) => Promise<T>
 }>()
-defineEmits<{ inspect: [slug: string, panel: 'assets' | 'runs' | 'quality', batch?: number, dataset?: string] }>()
+defineEmits<{
+  report: [job: number]
+  intake: [enabled: boolean]
+  inspect: [slug: string, panel: 'assets' | 'runs' | 'quality', batch?: number, dataset?: string]
+}>()
 const sources = ref<Source[]>([])
-const intake = ref(false)
 const canIntake = computed(()=>props.spaces.some(w=>w.slug==='retail' && w.canManageAccess && w.canManageReleases))
 const keyword = ref('')
 const picked = ref('')
@@ -62,14 +66,14 @@ async function history(before?: number) {
   }
 }
 watch(current, () => history())
-onMounted(refresh)
+onMounted(() => { if (!props.intake || !canIntake.value) void refresh() })
 </script>
 
 <template>
-  <IntakeCenter v-if="intake && canIntake" :request="request" @close="intake=false" />
+  <IntakeCenter v-if="intake && canIntake" :request="request" @close="$emit('intake', false)" @report="$emit('report', $event)" />
   <section v-else aria-label="数据源管理">
     <header><h1 style="margin-right:auto">数据源管理</h1><button class="secondary" :disabled="loading" @click="refresh">刷新</button>
-      <button v-if="canIntake" class="primary" @click="intake=true">数据源接入</button>
+      <button v-if="canIntake" class="primary" @click="$emit('intake', true)">数据源接入</button>
     </header>
     <p class="intro">按数据集查看接入记录和生效版本。时间均为北京时间，运行结果反映最近一次任务状态。</p>
     <p v-if="loading" class="notice" role="status">正在读取数据源…</p>

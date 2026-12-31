@@ -270,7 +270,10 @@ def execute_run(name, dataset, warehouse, run_id, resnapshot=False, guard=None, 
 def tick():
     hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     failed = False
-    for name in DATASETS:
+    default = "" if os.getenv("PLATFORM_LIVE") == "1" else ",".join(DATASETS)
+    for name in os.getenv("PLATFORM_DATASETS", default).split(","):
+        if not name:
+            continue
         try:
             run(name, hour)
         except Exception as error:
@@ -315,6 +318,8 @@ def main():
             tick()
             time.sleep(10)
     elif args.command == "seed-techops":
+        if os.getenv("PLATFORM_LIVE") == "1":
+            raise RuntimeError("Sample import disabled")
         ticket_source.seed()
     elif args.command == "history":
         history(args.limit)

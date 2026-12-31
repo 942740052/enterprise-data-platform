@@ -15,12 +15,14 @@ from botocore.exceptions import ClientError
 from snapshot_errors import InputRejected
 
 
-BUCKET = "platform-raw"
+BUCKET = os.getenv("RAW_BUCKET", "platform-raw")
 
 
 def client():
+    if os.getenv("PLATFORM_LIVE") == "1" and not os.environ["S3_ENDPOINT"].startswith("https://"):
+        raise InputRejected("SOURCE_CONFIGURATION", "HTTPS is required for object storage")
     return boto3.client(
-        "s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name="us-east-1",
+        "s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name=os.getenv("AWS_REGION", "us-east-1"),
         config=Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 2},
                       s3={"addressing_style": "path"}),
     )
@@ -30,7 +32,7 @@ def ensure_bucket(s3, bucket):
     try:
         s3.head_bucket(Bucket=bucket)
     except ClientError as error:
-        if error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
+        if os.getenv("PLATFORM_LIVE") == "1" or error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
             raise
         try:
             s3.create_bucket(Bucket=bucket)

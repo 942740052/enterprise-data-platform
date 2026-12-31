@@ -27,7 +27,7 @@ function draw() {
       trigger: 'axis',
       confine: true,
       renderMode: 'richText',
-      axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(29, 109, 90, 0.07)' } },
+      axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(42, 105, 218, 0.06)' } },
       valueFormatter: (value: unknown) => typeof value === 'number'
         ? props.unit === 'CNY' ? `¥${value.toFixed(2)}` : `${value} ${props.unit}`
         : '无覆盖',
@@ -35,15 +35,15 @@ function draw() {
     xAxis: {
       type: 'category',
       data: props.points.map((point) => point.date),
-      axisLabel: { color: '#526863', hideOverlap: true, formatter: (date: string) => date.slice(5) },
-      axisLine: { lineStyle: { color: '#cbdad4' }, onZero: false },
+      axisLabel: { color: '#5e7087', hideOverlap: true, formatter: (date: string) => date.slice(5) },
+      axisLine: { lineStyle: { color: '#dce4ee' }, onZero: false },
       axisTick: { show: false },
     },
     yAxis: {
       type: 'value',
       minInterval: props.unit === '单' ? 1 : 0.01,
-      axisLabel: { color: '#526863', formatter: props.unit === 'CNY' ? '¥{value}' : '{value}' },
-      splitLine: { lineStyle: { color: '#e5eeea' } },
+      axisLabel: { color: '#5e7087', formatter: props.unit === 'CNY' ? '¥{value}' : '{value}' },
+      splitLine: { lineStyle: { color: '#e4ebf4', type: 'dashed' } },
     },
     series: [{
       name: props.name,
@@ -52,8 +52,12 @@ function draw() {
       data: props.points.map(({ value }) => ({
         value: value ?? '-',
         itemStyle: value !== null && value < 0
-          ? { color: '#bc6650', borderRadius: [0, 0, 5, 5] }
-          : { color: '#218672', borderRadius: [5, 5, 0, 0] },
+          ? { color: '#d65751', borderRadius: [0, 0, 5, 5] }
+          : {
+              color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+                colorStops: [{ offset: 0, color: '#296bef' }, { offset: 1, color: '#669eff' }] },
+              borderRadius: [5, 5, 0, 0],
+            },
       })),
     }],
   })

@@ -19,6 +19,13 @@ public class ApiSecurity {
                 .authorizeHttpRequests(auth -> auth
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/reports", "/api/v1/reports/sources/*",
+                                "/api/v1/reports/*/shares", "/api/v1/shared-reports", "/api/v1/shared-reports/*",
+                                "/api/v1/alerts").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/reports", "/api/v1/reports/preview",
+                                "/api/v1/reports/*/shares",
+                                "/api/v1/reports/*/archive", "/api/v1/alerts/*/acknowledge",
+                                "/api/v1/intake/files").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/v1/intake").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/intake/test", "/api/v1/intake/connections",
                                 "/api/v1/intake/enabled", "/api/v1/intake/jobs", "/api/v1/intake/plans",

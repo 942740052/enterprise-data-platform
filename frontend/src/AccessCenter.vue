@@ -30,6 +30,9 @@ const message = ref('')
 const error = ref('')
 const dialog = ref<HTMLDialogElement>()
 const pending = ref<{ right: Right, granted: boolean }>()
+const intakeChange = computed(() => workspace.value === 'retail' && !person.value?.serviceAccount &&
+  ((pending.value?.right.permission === 'ADMIN' && has({ permission: 'RELEASE' })) ||
+   (pending.value?.right.permission === 'RELEASE' && has({ permission: 'ADMIN' }))))
 const reason = ref('')
 const saving = ref(false)
 const labels = { MEMBER: '空间成员', OPERATE: '批次运维', RELEASE: '发布管理', ADMIN: '权限管理', SCOPE: '数据范围' }
@@ -155,6 +158,9 @@ onMounted(() => load())
           <p>{{ spaces.find(s => s.slug === workspace)?.name }} · {{ person.name }}</p>
           <strong>{{ title(pending.right) }} · {{ pending.granted ? '未授权 → 已授权' : '已授权 → 未授权' }}</strong>
           <p>保存后从下一次请求生效。变更原因和操作人将记入授权记录。</p>
+          <p v-if="intakeChange" class="access-warning">{{ pending.granted
+            ? '该成员将同时拥有权限管理和发布管理权限，可导入数据并对所有接入快照进行整表统计，不受指标数据范围限制。'
+            : '该成员将失去数据接入与报表权限，其负责的同步计划将暂停。' }}</p>
           <label>变更原因<textarea v-model="reason" rows="3" maxlength="500" required :disabled="saving"></textarea></label>
           <header>
             <button type="button" class="secondary" :disabled="saving" @click="dialog?.close()">取消</button>
@@ -167,6 +173,7 @@ onMounted(() => load())
 </template>
 
 <style scoped>
+.access-warning { background:#fff4de; color:#80460d; padding:12px; border-radius:8px; }
 section { display: grid; gap: 16px; font-size: 14px; overflow-wrap: anywhere; }
 header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 h1 { font-size: 30px; }

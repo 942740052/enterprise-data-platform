@@ -1,0 +1,176 @@
+# Standalone installation. Use ops/platformctl.py to provision the private instance directory.
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: {max-size: "12m", max-file: "4"}
+x-data: &data
+  <<: *common
+  init: true
+  image: ${COMPOSE_PROJECT_NAME}-data
+  build:
+    context: .
+    dockerfile: data/Dockerfile
+    target: runtime
+  env_file: ./.runtime/${EDP_INSTANCE}/sources.env
+  volumes:
+    - ./.runtime/${EDP_INSTANCE}/source-ca.crt:/etc/platform/source-ca.crt:ro
+  environment: &data-env
+    PLATFORM_LIVE: '1'
+    WAREHOUSE_HOST: postgres
+    DBT_ENV_SECRET_WAREHOUSE_PASSWORD: ${WAREHOUSE_WRITER_PASSWORD:?required}
+  depends_on:
+    backend: { condition: service_healthy }
+services:
+  postgres:
+    <<: *common
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: platform_root
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD:?required}
+      IDENTITY_PASSWORD: ${IDENTITY_PASSWORD:?required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/01-create-databases.sql:/docker-entrypoint-initdb.d/01-platform.sql:ro
+      - ./infra/live/identity.sql:/docker-entrypoint-initdb.d/02-identity.sql:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, platform_root, -d, platform]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  warehouse-init:
+    image: postgres:17-alpine
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      PGHOST: postgres
+      PGDATABASE: warehouse
+      PGUSER: platform_root
+      PGPASSWORD: ${POSTGRES_PASSWORD:?required}
+      WAREHOUSE_WRITER_PASSWORD: ${WAREHOUSE_WRITER_PASSWORD:?required}
+      WAREHOUSE_READER_PASSWORD: ${WAREHOUSE_READER_PASSWORD:?required}
+      RELEASE_WORKER_PASSWORD: ${RELEASE_WORKER_PASSWORD:?required}
+    entrypoint: [psql, -X, -v, ON_ERROR_STOP=1, -f, /init/warehouse.sql]
+    volumes:
+      - ./infra/postgres/02-warehouse.sql:/init/warehouse.sql:ro
+  keycloak:
+    <<: *common
+    image: quay.io/keycloak/keycloak:26.6.3
+    command: [start, --import-realm]
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HOSTNAME: ${EDP_ORIGIN}/auth
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/identity_store
+      KC_DB_USERNAME: identity_app
+      KC_DB_PASSWORD: ${IDENTITY_PASSWORD:?required}
+    volumes:
+      - ./.runtime/${EDP_INSTANCE}/platform-realm.json:/opt/keycloak/data/import/platform-realm.json:ro
+      - ./infra/keycloak/themes/platform:/opt/keycloak/themes/platform:ro
+    healthcheck:
+      test: [CMD, bash, -ec, 'exec 3<>/dev/tcp/localhost/8080; printf "GET /auth/realms/platform/.well-known/openid-configuration HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; read -r status <&3; [[ "$$status" == *" 200 "* ]]']
+      interval: 5s
+      timeout: 3s
+      retries: 40
+  backend:
+    <<: *common
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    env_file: ./.runtime/${EDP_INSTANCE}/intake.env
+    environment:
+      SPRING_PROFILES_ACTIVE: live
+      PLATFORM_LIVE: '1'
+      SPRING_FLYWAY_LOCATIONS: classpath:db/migration
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/platform
+      SPRING_DATASOURCE_USERNAME: platform_app
+      SPRING_DATASOURCE_PASSWORD: ${PLATFORM_DB_PASSWORD:?required}
+      PLATFORM_WAREHOUSE_URL: jdbc:postgresql://postgres:5432/warehouse
+      PLATFORM_WAREHOUSE_USERNAME: warehouse_reader
+      PLATFORM_WAREHOUSE_PASSWORD: ${WAREHOUSE_READER_PASSWORD:?required}
+      OIDC_ISSUER: ${EDP_ORIGIN}/auth/realms/platform
+      OIDC_JWKS_URI: http://keycloak:8080/auth/realms/platform/protocol/openid-connect/certs
+      PLATFORM_ALERT_WEBHOOK: ${PLATFORM_ALERT_WEBHOOK:-}
+    volumes:
+      - ./.runtime/${EDP_INSTANCE}/profiles.json:/etc/platform/intake.json:ro
+      - ./.runtime/${EDP_INSTANCE}/source-ca.crt:/etc/platform/source-ca.crt:ro
+    depends_on:
+      warehouse-init: { condition: service_completed_successfully }
+    healthcheck:
+      test: [CMD, bash, -ec, 'exec 3<>/dev/tcp/localhost/8080; printf "GET /actuator/health HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; read -r status <&3; [[ "$$status" == *" 200 "* ]]']
+      interval: 4s
+      timeout: 3s
+      retries: 30
+  release-worker:
+    <<: *common
+    init: true
+    build:
+      context: .
+      dockerfile: data/ReleaseWorker.Dockerfile
+    depends_on:
+      backend: { condition: service_healthy }
+    environment:
+      PLATFORM_HOST: postgres
+      WAREHOUSE_HOST: postgres
+      RELEASE_WORKER_PASSWORD: ${RELEASE_WORKER_PASSWORD:?required}
+  backfill-worker:
+    <<: *data
+    entrypoint: [python, -u, backfill.py]
+    command: []
+    env_file:
+      - ./.runtime/${EDP_INSTANCE}/sources.env
+      - ./.runtime/${EDP_INSTANCE}/intake.env
+    environment:
+      <<: *data-env
+      PLATFORM_HOST: postgres
+      RELEASE_WORKER_PASSWORD: ${RELEASE_WORKER_PASSWORD:?required}
+    volumes:
+      - ./.runtime/${EDP_INSTANCE}/profiles.json:/etc/platform/intake.json:ro
+      - ./.runtime/${EDP_INSTANCE}/source-ca.crt:/etc/platform/source-ca.crt:ro
+  scheduler:
+    <<: *data
+    command: [schedule]
+  pipeline:
+    <<: *data
+    restart: "no"
+    profiles: [tools]
+  provision:
+    image: ${COMPOSE_PROJECT_NAME}-data
+    profiles: [tools]
+    entrypoint: [python, /ops/provision.py]
+    environment:
+      PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD:?required}
+      EDP_ORIGIN: ${EDP_ORIGIN}
+      OWNER_ID: ${OWNER_ID}
+      READER_ID: ${READER_ID:-}
+      PROVISION_SECRET: ${PROVISION_SECRET:?required}
+    volumes:
+      - ./ops/provision.py:/ops/provision.py:ro
+      - ./backend/src/main/resources/db/local:/definitions:ro
+  frontend:
+    <<: *common
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    environment:
+      EDP_HOST: ${EDP_HOST}
+      EDP_AUTHORITY: ${EDP_AUTHORITY}
+      EDP_PORT: ${EDP_PORT}
+      NGINX_ENVSUBST_FILTER: '^EDP_'
+    volumes:
+      - ./infra/live/gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./.runtime/${EDP_INSTANCE}/server.crt:/etc/platform/server.crt:ro
+      - ./.runtime/${EDP_INSTANCE}/server.key:/etc/platform/server.key:ro
+    depends_on:
+      backend: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    ports:
+      - "${EDP_BIND:?required}:${EDP_PORT}:443"
+volumes:
+  pgdata:

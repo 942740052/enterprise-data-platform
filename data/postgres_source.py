@@ -152,7 +152,10 @@ def extract(warehouse, archive, previous):
     with TemporaryDirectory() as temp:
         directory = Path(temp)
         with psycopg.connect(
-            host=os.environ["SOURCE_HOST"], dbname="retail_source", user="retail_reader",
+            host=os.environ["SOURCE_HOST"], port=int(os.getenv("SOURCE_PORT", "5432")),
+            dbname=os.getenv("SOURCE_DATABASE", "retail_source"), user=os.getenv("SOURCE_USER", "retail_reader"),
+            sslmode="verify-full" if os.getenv("PLATFORM_LIVE") == "1" else os.getenv("SOURCE_SSLMODE", "prefer"),
+            sslrootcert="/etc/platform/source-ca.crt" if os.getenv("PLATFORM_LIVE") == "1" else None,
             password=os.environ["RETAIL_SOURCE_PASSWORD"], connect_timeout=10,
             options="-c statement_timeout=60000 -c timezone=UTC",
         ) as source:

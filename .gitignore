@@ -1,4 +1,5 @@
 .env
+.runtime/
 .env.*
 !.env.example
 node_modules/

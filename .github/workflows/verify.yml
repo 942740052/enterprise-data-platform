@@ -9,6 +9,62 @@ permissions:
   contents: read
 
 jobs:
+  standalone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      APP_URL: https://localhost:9443
+      LIVE_ACCEPTANCE: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify API contracts and prepare isolated instance
+        run: |
+          python -m pip install PyYAML jsonschema openpyxl
+          python tests/verify_contracts.py
+          python ops/platformctl.py --instance stage init --origin "$APP_URL"
+          python ops/platformctl.py --instance stage up
+          python ops/platformctl.py --instance stage add-user analyst-test --email analyst@example.invalid
+          python tests/stage_workbook.py
+      - name: Verify HTTPS, first login, CSV and XLSX uploads, sharing and revocation
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run test:smoke -- live.spec.ts --workers=1
+      - name: Check TLS-enabled PostgreSQL intake
+        run: |
+          python tests/stage_source.py
+          python ops/platformctl.py --instance stage up
+          python ops/platformctl.py --instance stage reset-password platform-owner
+          cd frontend
+          STAGE_TLS=1 npm run test:smoke -- live.spec.ts --workers=1
+      - name: Prove backup, clean restore and service authentication
+        run: |
+          python ops/platformctl.py --instance stage backup
+          python ops/platformctl.py --instance restored restore .runtime/stage/backups/*
+          test "$(docker exec edp-restored-postgres-1 psql -U platform_root -d platform -Atc 'SELECT count(*), count(content) FROM intake_file')" = "3|0"
+          test "$(docker exec edp-restored-postgres-1 psql -U platform_root -d warehouse -Atc 'SELECT count(*), sum(row_count) FROM intake_stage.receipt')" = "3|7"
+          python ops/platformctl.py --instance stage stop
+          python ops/platformctl.py --instance restored up
+          python examples/shared_reports.py --origin "$APP_URL" --secret-file .runtime/restored/reader.secret --ca .runtime/restored/server.crt
+      - name: Stop isolated services
+        if: always()
+        run: |
+          docker stop edp-stage-source || true
+          for instance in stage restored; do
+            if test -f ".runtime/$instance/live.env"; then
+              python ops/platformctl.py --instance "$instance" stop
+            fi
+          done
+
   smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

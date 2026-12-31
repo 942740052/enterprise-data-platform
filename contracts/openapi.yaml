@@ -1,21 +1,79 @@
 openapi: 3.1.0
 info:
   title: 企业数据中台 API
-  version: 0.15.0
+  version: 0.16.0
+  description: 报表和告警使用同目录的分文件契约。请保留三个 YAML 文件的相对位置。
+webhooks:
+  alertTransition:
+    $ref: './alerts.yaml#/webhooks/alertTransition'
 paths:
+  /api/v1/alerts:
+    $ref: './alerts.yaml#/paths/~1api~1v1~1alerts'
+  /api/v1/alerts/{id}/acknowledge:
+    $ref: './alerts.yaml#/paths/~1api~1v1~1alerts~1%7Bid%7D~1acknowledge'
+  /api/v1/reports:
+    $ref: './reports.yaml#/paths/~1api~1v1~1reports'
+  /api/v1/reports/sources/{jobId}:
+    $ref: './reports.yaml#/paths/~1api~1v1~1reports~1sources~1%7BjobId%7D'
+  /api/v1/reports/preview:
+    $ref: './reports.yaml#/paths/~1api~1v1~1reports~1preview'
+  /api/v1/reports/{id}/archive:
+    $ref: './reports.yaml#/paths/~1api~1v1~1reports~1%7Bid%7D~1archive'
+  /api/v1/reports/{id}/shares:
+    $ref: './reports.yaml#/paths/~1api~1v1~1reports~1%7Bid%7D~1shares'
+  /api/v1/shared-reports:
+    $ref: './reports.yaml#/paths/~1api~1v1~1shared-reports'
+  /api/v1/shared-reports/{id}:
+    $ref: './reports.yaml#/paths/~1api~1v1~1shared-reports~1%7Bid%7D'
   /api/v1/intake:
     get:
       operationId: listIntake
-      description: 接入管理接口仅供零售经营空间同时具有权限管理和发布管理权限的个人账号使用。
+      description: 接入管理接口仅供 retail 空间同时具有权限管理和发布管理权限的个人账号使用。
       security: [{ bearerJwt: [] }]
       responses:
         "200":
-          description: PostgreSQL 预设、登记连接、同步计划和最近 30 次全量同步。预设只返回可展示的元数据。
+          description: PostgreSQL 预设、登记连接、同步计划和最近 30 次同步或文件导入。预设只返回可展示的元数据。
           content:
             application/json:
               schema: { $ref: '#/components/schemas/IntakeDirectory' }
         "401": { description: 未登录 }
         "403": { description: 无零售接入管理权限 }
+  /api/v1/intake/files:
+    post:
+      operationId: uploadIntakeCsv
+      summary: 上传 UTF-8 CSV 并创建异步快照任务
+      description: |
+        仅限 retail 接入管理员个人账号。字段用英文逗号分隔，首行是列名，允许 UTF-8 BOM。
+        1 至 64 列，列名去除首尾空白后非空且唯一，最长 80 字符，不含逗号、双引号或控制字符。
+        首行须在前 16384 字节内出现换行符 LF。任务异步检查数据行和类型，最多 100000 条非空行。
+        GET /api/v1/intake 的 jobs 返回状态。成功后使用该任务编号查询报表字段。
+        同一账号以相同请求键、数据名称和文件内容重试返回相同编号。更正文件后请换用新的请求键。
+      security: [{ bearerJwt: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [name, requestKey, file]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 39, description: 数据名称，不能为空白或包含控制字符 }
+                requestKey: { $ref: '#/components/schemas/IntakeRequestKey' }
+                file: { type: string, format: binary, description: 非空 CSV 文件，最大 8388608 字节 }
+            encoding:
+              file: { contentType: text/csv }
+      responses:
+        "200":
+          description: 已受理或返回已有任务的编号，最终状态以任务记录为准
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IntakeReceipt' }
+        "400": { description: 参数、文件或表头无效 }
+        "401": { description: 未登录 }
+        "403": { description: 无接入管理权限 }
+        "409": { description: 请求键已用于其他任务或登记名称冲突 }
+        "413": { description: 文件超过 8 MiB 或请求超过 9 MiB }
+        "429": { description: 超过网关上传速率限制 }
   /api/v1/intake/test:
     post:
       operationId: testIntake
@@ -981,7 +1039,8 @@ components:
     IntakeProfileId:
       type: string
       pattern: '^[a-z][a-z0-9_-]{0,62}$'
-      description: 由服务端配置，取自 profiles 中的 id。
+      description: 由服务端配置，取自 profiles 中的 id。csv-upload 保留给文件导入。
+      not: { const: csv-upload }
       examples: [retail-trade, retail-inventory]
     IntakeIdentifier:
       type: string
@@ -1012,13 +1071,16 @@ components:
           properties:
             name: { type: string, minLength: 1, maxLength: 50 }
     IntakeConnection:
-      allOf:
-        - { $ref: '#/components/schemas/IntakeRegistration' }
-        - type: object
-          required: [id, enabled]
-          properties:
-            id: { type: integer }
-            enabled: { type: boolean }
+      type: object
+      required: [id, name, profile, enabled]
+      properties:
+        id: { type: integer }
+        name: { type: string, minLength: 1, maxLength: 50 }
+        profile:
+          oneOf:
+            - { $ref: '#/components/schemas/IntakeProfileId' }
+            - { const: csv-upload, description: 文件导入自动登记的只读来源，无法启用或创建计划 }
+        enabled: { type: boolean }
     IntakeSwitch:
       type: object
       required: [connectionId, enabled]
@@ -1047,10 +1109,18 @@ components:
         pattern: '^[a-z][a-z0-9_]{0,47}$'
         not: { enum: [oid, ctid, xmin, xmax, cmin, cmax, tableoid] }
       examples: [{ sku: sku, store_id: store_id, on_hand: stock_qty }]
+    IntakeFileMapping:
+      type: object
+      description: CSV 表头映射到按列顺序生成的暂存字段。
+      minProperties: 1
+      maxProperties: 64
+      propertyNames: { type: string, minLength: 1, maxLength: 80 }
+      additionalProperties: { type: string, pattern: '^column_([1-9]|[1-5][0-9]|6[0-4])$' }
+      examples: [{ 编号: column_1, 数量: column_2 }]
     IntakeRequestKey:
       type: string
       format: uuid
-      description: 每次新操作生成 UUID，重试时复用原键和参数。单次任务与计划立即执行共用请求键空间，计划创建单独判重。
+      description: 每次新操作生成 UUID，重试时复用原键和参数。文件导入、单次任务与计划立即执行共用请求键空间，计划创建单独判重。
     IntakeRevision:
       type: integer
       format: int64
@@ -1129,10 +1199,13 @@ components:
               target: { type: string, description: 暂存目标表，仅同步成功后可用 }
               status: { enum: [QUEUED, SUCCEEDED, FAILED], description: QUEUED 包含等待和执行中的任务 }
               rowCount: { type: [integer, 'null'] }
-              errorCode: { enum: [PLAN_PAUSED, ACCESS_REVOKED, DISABLED, INVALID_MAPPING, CONNECTION_FAILED, COPY_FAILED, PROFILE_CHANGED, null] }
+              errorCode: { enum: [PLAN_PAUSED, ACCESS_REVOKED, DISABLED, INVALID_MAPPING, CONNECTION_FAILED, COPY_FAILED, PROFILE_CHANGED, CSV_INVALID, null] }
               createdAt: { type: string, format: date-time }
               finishedAt: { type: [string, 'null'], format: date-time }
-              mapping: { $ref: '#/components/schemas/IntakeMapping' }
+              mapping:
+                anyOf:
+                  - { $ref: '#/components/schemas/IntakeMapping' }
+                  - { $ref: '#/components/schemas/IntakeFileMapping' }
     FlowPlan:
       type: object
       required: [gates, links]

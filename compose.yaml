@@ -188,6 +188,7 @@ services:
       - ./infra/intake/profiles.json:/etc/platform/intake.json:ro
     environment:
       SPRING_PROFILES_ACTIVE: local
+      PLATFORM_ALERT_WEBHOOK: ${PLATFORM_ALERT_WEBHOOK:-}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/platform
       SPRING_DATASOURCE_USERNAME: platform_app
       SPRING_DATASOURCE_PASSWORD: ${PLATFORM_DB_PASSWORD:-local-platform-only}

@@ -16,6 +16,7 @@ SELECT 'CREATE ROLE release_worker LOGIN' WHERE NOT EXISTS (
 ALTER ROLE release_worker PASSWORD :'worker_password';
 GRANT CONNECT ON DATABASE warehouse, platform TO release_worker;
 GRANT CONNECT, CREATE ON DATABASE warehouse TO warehouse_writer;
+GRANT CONNECT ON DATABASE platform TO warehouse_writer;
 GRANT CONNECT ON DATABASE warehouse TO warehouse_reader;
 
 SET ROLE warehouse_writer;
@@ -288,6 +289,12 @@ CREATE TABLE IF NOT EXISTS intake_stage.receipt (
     request_key uuid PRIMARY KEY,
     row_count bigint NOT NULL
 );
+
+-- The reporting pool can read finished snapshot tables, never worker receipts.
+GRANT USAGE ON SCHEMA intake_stage TO warehouse_reader;
+SELECT format('GRANT SELECT ON intake_stage.%I TO warehouse_reader', tablename)
+FROM pg_tables WHERE schemaname='intake_stage' AND tablename ~ '^snapshot_[0-9a-f]{32}$'
+\gexec
 
 -- Shared, invoker-rights parser for preview and execution. Never run submitted text.
 CREATE OR REPLACE FUNCTION metrics_pub.flow_scalar(batch bigint, statement_text text)

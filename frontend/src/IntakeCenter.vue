@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 const props = defineProps<{ request: <T>(url: string, init?: RequestInit) => Promise<T> }>()
-defineEmits<{ close: [] }>()
+defineEmits<{ close: [], report: [job: number] }>()
 
 interface Profile { id: string, name: string, schema: string, tables: Record<string, string> }
 interface Source { id: number, name: string, profile: string, enabled: boolean }
@@ -37,6 +37,7 @@ interface Directory { profiles: Profile[], connections: Source[], plans: Plan[],
 const root = '/api/v1/intake'
 const statuses = { QUEUED: '等待或执行中', SUCCEEDED: '同步成功', FAILED: '同步失败' }
 const errors: Record<string, string> = {
+  CSV_INVALID: 'CSV 内容无效，请检查编码、字段数和行数。',
   DISABLED: '连接已停用', PLAN_PAUSED: '计划已暂停', ACCESS_REVOKED: '操作权限已撤销',
   INVALID_MAPPING: '字段不匹配', CONNECTION_FAILED: '连接异常', COPY_FAILED: '写入暂存表失败',
   PROFILE_CHANGED: '连接预设已更改，请重新核对来源与字段映射。',
@@ -80,6 +81,87 @@ const confirmation = ref<{ title: string, text: string, button: string, action: 
 const pending = computed(() => directory.value.jobs.some(j => j.status === 'QUEUED') ||
   directory.value.plans.some(p => p.lastStatus === 'QUEUED'))
 const scheduled = computed(() => directory.value.plans.some(p => p.nextRunAt !== null))
+const csvMode = ref(false)
+const csvFile = ref<File>()
+const csvName = ref('')
+const csvKey = ref('')
+const csvInput = ref<HTMLInputElement>()
+const csvReady = ref<number>()
+const fileResult = computed(() => directory.value.jobs.find(j => j.id === csvReady.value))
+const workbook = ref<File>()
+const sheets = ref<string[]>([])
+const sheet = ref('')
+const sample = ref<string[][]>([])
+const reading = ref(false)
+let previewWorker: Worker | undefined
+let previewTimeout: number
+function stopPreview() {
+  previewWorker?.terminate()
+  window.clearTimeout(previewTimeout)
+  reading.value = false
+}
+function chooseFile(file = csvInput.value?.files?.[0], selectedSheet?: string) {
+  stopPreview()
+  clearNotice()
+  csvKey.value = ''
+  csvReady.value = undefined
+  csvFile.value = undefined
+  sample.value = []
+  workbook.value = file
+  if (!selectedSheet) {
+    sheets.value = []
+    sheet.value = ''
+    csvName.value = file?.name.replace(/\.(csv|xlsx)$/i, '').slice(0, 39) ?? ''
+  }
+  if (!file) return
+  if (!file.size || file.size > 8388608 || !/\.(csv|xlsx)$/i.test(file.name)) {
+    error.value = '请选择非空且不超过 8 MB 的 CSV 或 XLSX 文件。'
+    return
+  }
+  reading.value = true
+  const worker = new Worker(new URL('./intakePreview.worker.ts', import.meta.url), { type: 'module' })
+  previewWorker = worker
+  worker.onmessage = ({ data }) => {
+    if (previewWorker !== worker) return
+    stopPreview()
+    sheets.value = data.sheets ?? []
+    sheet.value = data.sheet ?? ''
+    sample.value = data.sample ?? []
+    csvFile.value = data.csv
+    error.value = data.error ?? ''
+  }
+  const failed = () => {
+    if (previewWorker !== worker) return
+    stopPreview()
+    error.value = '文件预览失败，请另存为较小的 UTF-8 CSV 文件后重试。'
+  }
+  worker.onerror = failed
+  previewTimeout = window.setTimeout(failed, 20000)
+  worker.postMessage({ file, sheet: selectedSheet })
+}
+async function sendFile() {
+  if (!csvFile.value || !csvName.value.trim()) return
+  const body = new FormData()
+  csvKey.value ||= crypto.randomUUID()
+  body.append('requestKey', csvKey.value)
+  body.append('name', csvName.value.trim())
+  body.append('file', csvFile.value)
+  try {
+    const saved = await props.request<{id:number}>(root + '/files', { method: 'POST', body })
+    csvReady.value = saved.id
+    csvFile.value = undefined
+    workbook.value = undefined
+    sample.value = []
+    sheets.value = []
+    if (csvInput.value) csvInput.value.value = ''
+    csvName.value = ''
+    message.value = '已提交文件，任务 #' + saved.id
+    await refresh()
+  } catch (e) {
+    if (e instanceof Error && e.message === 'HTTP 400') error.value = '请检查 CSV 文件。首行应包含不重复的列名，使用英文逗号分隔。'
+    else throw e
+  }
+}
 
 function clearNotice() {
   message.value = error.value = ''
@@ -150,6 +232,7 @@ async function refresh() {
     const data = await props.request<Directory>(root)
     if (ticket !== generation) return
     directory.value = data
+    if (!data.profiles.length) csvMode.value = true
     if (!data.profiles.some(p => p.id === preset.value)) preset.value = data.profiles[0]?.id ?? ''
     if (selected.value && (!source.value?.enabled || !profile.value)) {
       catalog.value = undefined
@@ -289,6 +372,7 @@ onMounted(() => {
   }, 2500)
 })
 onUnmounted(() => {
+  stopPreview()
   generation++
   window.clearInterval(timer)
 })
@@ -300,18 +384,53 @@ onUnmounted(() => {
       <h1>数据源接入</h1>
       <button class="secondary" :disabled="busy" @click="$emit('close')">返回数据源管理</button>
     </header>
-    <p class="intro">零售经营 · 使用只读凭据提取全量快照，写入独立暂存区。现有看板和发布版本不受影响。</p>
+    <p class="intro">导入的快照可用于报表设计。现有看板和发布版本不受影响。</p>
+    <nav class="workspace-panels" aria-label="接入方式">
+      <button v-if="directory.profiles.length" :aria-pressed="!csvMode" :disabled="busy" @click="csvMode=false;clearNotice()">PostgreSQL 连接</button>
+      <button :aria-pressed="csvMode" :disabled="busy" @click="csvMode=true;clearNotice()">导入 CSV / Excel</button>
+    </nav>
     <div ref="notice">
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-else-if="message" role="status">{{ message }}</p>
     </div>
-    <fieldset :disabled="busy" class="layout">
+    <section v-show="csvMode" class="panel file-box" aria-label="CSV 文件导入">
+      <h2>导入业务数据</h2>
+      <p>支持 UTF-8 CSV 和 Excel 工作簿（.xlsx）。首行填写列名，最多 64 列、10 万行，原文件和转换后的 CSV 均限 8 MB。</p>
+      <label>选择 CSV 文件或 Excel 工作簿<input ref="csvInput" type="file" :disabled="busy" accept=".csv,.xlsx" @change="chooseFile()"></label>
+      <p v-if="reading" role="status">正在本机读取文件…</p>
+      <template v-if="sheets.length">
+        <label>工作表<select v-model="sheet" :disabled="busy || reading" @change="chooseFile(workbook, sheet)">
+          <option v-for="item in sheets" :key="item">{{ item }}</option>
+        </select></label>
+        <small>仅上传所选工作表转换成的 CSV。公式使用已保存的结果，编号请用文本格式保存。请先核对预览。</small>
+      </template>
+      <div v-if="sample.length" class="sample" tabindex="0" aria-label="文件预览">
+        <table>
+          <caption>本机预览 · {{ sample[0].length }} 列 · 前 {{ sample.length - 1 }} 行</caption>
+          <thead><tr><th v-for="(field, i) in sample[0]" :key="i">{{ field }}</th></tr></thead>
+          <tbody><tr v-for="(row,index) in sample.slice(1)" :key="index">
+            <td v-for="(cell,i) in row" :key="i">{{ cell }}</td>
+          </tr></tbody>
+        </table>
+      </div>
+      <label>数据名称<input v-model="csvName" maxlength="39" :disabled="busy" placeholder="例如 本月销售明细" @input="csvKey=''"></label>
+      <small>空值按缺失处理，列类型自动识别为数值、日期或文本。接入管理员可以对整表进行统计，请确认数据已获授权。</small>
+      <header class="actions">
+        <button class="primary" :disabled="busy || !csvFile || !csvName.trim()" @click="act(sendFile)">{{ busy ? '正在提交…' : '开始导入' }}</button>
+        <template v-if="fileResult?.status === 'SUCCEEDED'">
+          <strong class="SUCCEEDED">已导入 {{ fileResult.rowCount }} 行</strong>
+          <button class="secondary" @click="$emit('report', fileResult.id)">用此快照创建报表</button>
+        </template>
+        <strong v-if="fileResult?.status === 'FAILED'" role="alert" class="FAILED">{{ errors[fileResult.errorCode ?? ''] ?? '导入失败，请查看同步记录。' }}</strong>
+      </header>
+    </section>
+    <fieldset v-if="!csvMode" :disabled="busy" class="layout">
       <section class="panel">
         <h2><i>1</i>连接配置</h2>
         <label>已登记连接
           <select v-model="selected" @change="changeConnection">
             <option :value="0">＋ 登记新连接</option>
-            <option v-for="s in directory.connections" :key="s.id" :value="s.id">
+            <option v-for="s in directory.connections.filter(c => c.profile !== 'csv-upload')" :key="s.id" :value="s.id">
               {{ s.name }}{{ s.enabled ? '' : '（已停用）' }}
             </option>
           </select>
@@ -397,7 +516,7 @@ onUnmounted(() => {
       </section>
     </fieldset>
 
-    <section class="panel plans" aria-label="同步计划">
+    <section v-if="!csvMode" class="panel plans" aria-label="同步计划">
       <header>
         <h2>同步计划 <small>{{ directory.plans.length }}</small></h2>
         <small>全部连接 · 北京时间</small>
@@ -441,7 +560,7 @@ onUnmounted(() => {
       <p v-if="!directory.jobs.length" class="intro">尚未创建接入任务。</p>
       <details v-for="j in directory.jobs" :key="j.id">
         <summary>
-          #{{ j.id }} · {{ connections.get(j.connectionId)?.name }} / {{ j.sourceTable }}
+          #{{ j.id }} · {{ connections.get(j.connectionId)?.name }} / {{ connections.get(j.connectionId)?.profile === 'csv-upload' ? 'CSV 文件' : j.sourceTable }}
           <span v-if="j.planId"> · {{ plans.get(j.planId)?.name ?? '计划 #' + j.planId }}</span>
           <b :class="j.status">{{ statuses[j.status] }} {{ j.rowCount !== null ? j.rowCount + ' 行' : '' }}</b>
           <small>{{ j.scheduledFor ? '定时' : j.planId ? '手动' : '单次' }} · {{ time(j.createdAt) }}</small>
@@ -450,8 +569,9 @@ onUnmounted(() => {
           <p v-if="j.scheduledFor">计划执行时间 {{ time(j.scheduledFor) }}</p>
           <p v-if="j.errorCode" class="FAILED">{{ errors[j.errorCode] ?? j.errorCode }}</p>
           <code v-if="j.status === 'SUCCEEDED'">{{ j.target }}</code>
+          <button v-if="j.status === 'SUCCEEDED'" class="secondary" @click="$emit('report', j.id)">创建报表</button>
           <div class="pairs"><span v-for="(target, field) in j.mapping" :key="field">{{ field }} → {{ target }}</span></div>
-          <button class="secondary" :disabled="busy || !connections.get(j.connectionId)?.enabled" @click="act(() => reuse(j))">复用映射</button>
+          <button v-if="connections.get(j.connectionId)?.profile !== 'csv-upload'" class="secondary" :disabled="busy || !connections.get(j.connectionId)?.enabled" @click="csvMode=false;act(() => reuse(j))">复用映射</button>
         </div>
       </details>
     </section>
@@ -471,6 +591,17 @@ onUnmounted(() => {
 
 <style scoped>
 .intake { font-size: 14px; container-type: inline-size; overflow-wrap: anywhere; }
+.workspace-panels { margin-top: 20px; }
+.file-box { display:grid; grid-template-columns:minmax(0,1fr); gap:15px; min-width:0; }
+.sample { overflow:auto; border:1px solid #dce5f2; border-radius:10px; }
+.sample table { border-collapse:collapse; width:100%; }
+.sample caption, .sample td, .sample th { padding:9px 13px; text-align:left; white-space:pre; max-width:320px; text-overflow:ellipsis; overflow:hidden; }
+.sample th { background:var(--accent-pale); }
+.sample caption { color:var(--muted); font-size:13px; }
+.sample td { border-top:1px solid #edf1f7; }
+.file-box label { max-width:580px; margin:0; min-width:0; }
+.file-box input[type=file] { padding:16px; background:var(--accent-pale); border:1px dashed var(--accent); }
+.file-box input::file-selector-button { border:0; border-radius:5px; background:var(--paper); color:var(--accent-dark); padding:8px 14px; cursor:pointer; }
 header, h2, .field label { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 h1, h2, .actions small, .profile strong { margin-right: auto; }
 h1 { font-size: 30px; }

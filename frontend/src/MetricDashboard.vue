@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import ConsoleIcon from './ConsoleIcon.vue'
 
 const MetricTrend = defineAsyncComponent(() => import('./MetricTrend.vue'))
 
@@ -33,8 +34,10 @@ interface Result {
 
 const props = defineProps<{
   workspaceId: string
+  canReport?: boolean
   request: <T>(path: string, init?: RequestInit) => Promise<T>
 }>()
+defineEmits<{ reports: [] }>()
 
 const datasets = ref<Dataset[]>([])
 const datasetId = ref('')
@@ -66,7 +69,11 @@ const localTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
 })
 
-onMounted(async () => {
+onMounted(loadCatalog)
+
+async function loadCatalog() {
+  loading.value = true
+  error.value = ''
   try {
     datasets.value = await props.request<Dataset[]>(
       `/api/v1/metric-datasets?workspaceId=${encodeURIComponent(props.workspaceId)}`,
@@ -80,7 +87,7 @@ onMounted(async () => {
     datasetId.value = datasets.value[0].id
     await selectDataset()
   }
-})
+}
 
 async function selectDataset() {
   scope.value = ''
@@ -92,9 +99,24 @@ async function selectDataset() {
   if (from.value && to.value) await query()
 }
 
+function recent(days: number) {
+  const end = dataset.value?.defaultRange?.to
+  if (!end) return
+  const start = new Date(end)
+  start.setUTCDate(start.getUTCDate() - days + 1)
+  from.value = start.toISOString().slice(0, 10)
+  to.value = end
+  error.value = ''
+}
+
 async function query() {
   const current = dataset.value
   if (!current || !from.value || !to.value) return
+  const days = (Date.parse(to.value) - Date.parse(from.value)) / 86400000 + 1
+  if (!Number.isInteger(days) || days < 1 || days > 90) {
+    error.value = '请选择 1 至 90 天的日期范围。'
+    return
+  }
   loading.value = true
   error.value = ''
   result.value = null
@@ -113,7 +135,7 @@ async function query() {
       }),
     })
   } catch {
-    error.value = '查询失败，请确认日期范围为 1 至 90 天后重试。'
+    error.value = '暂时无法查询指标，请重试或联系空间管理员。'
   } finally {
     loading.value = false
   }
@@ -129,14 +151,20 @@ function display(metric: Metric, value?: string | number | null) {
 <template>
   <section class="metric-board" aria-label="经营看板">
     <p v-if="loading && !dataset" class="notice" role="status">正在加载指标目录…</p>
-    <p v-if="error" class="notice" role="alert">{{ error }}</p>
-    <p v-if="!loading && !error && !dataset" class="notice">这个工作空间尚无可查询的指标数据集。</p>
+    <p v-if="error" class="notice metric-notice" role="alert">
+      {{ error }}
+      <button v-if="!dataset" class="secondary" @click="loadCatalog">重试</button>
+    </p>
+    <div v-if="!loading && !error && !dataset" class="notice metric-notice">
+      <p>这个工作空间尚无可查询的指标数据集。<template v-if="canReport">已接入的数据可以在「报表设计」中查看。</template></p>
+      <button v-if="canReport" class="primary" @click="$emit('reports')">报表设计</button>
+    </div>
 
     <template v-if="dataset">
       <div class="board-heading">
         <h2>{{ dataset.name }}</h2>
         <div v-if="result?.dataAsOf" class="release">
-          <span>数据截至 {{ localTime.format(new Date(result.dataAsOf)) }}</span>
+          <span>数据截至 {{ localTime.format(new Date(result.dataAsOf)) }} · 北京时间</span>
           <code>版本 {{ result.releaseId }}</code>
         </div>
       </div>
@@ -157,6 +185,12 @@ function display(metric: Metric, value?: string | number | null) {
           </select>
         </label>
         <button class="primary" type="submit" :disabled="loading">查询</button>
+        <button class="secondary" type="button" :disabled="loading" @click="selectDataset">重置</button>
+        <div v-if="dataset.defaultRange" class="ranges">
+          <span>截至 {{ dataset.defaultRange.to }}</span>
+          <button v-for="days in [7, 30]" :key="days" type="button" :disabled="loading"
+            @click="recent(days)">近 {{ days }} 天</button>
+        </div>
         <p v-if="result && filterSignature !== applied" class="filter-pending" role="status">
           筛选已修改，查询后更新结果。
         </p>
@@ -177,8 +211,14 @@ function display(metric: Metric, value?: string | number | null) {
           <span v-else>源数据已超过 90 分钟未更新，以下结果截至 {{ localTime.format(new Date(result.dataAsOf!)) }}。</span>
         </p>
         <dl class="metric-summary" aria-label="区间合计">
-          <div v-for="metric in dataset.metrics" :key="metric.id" class="panel">
-            <dt>{{ metric.name }}</dt>
+          <div v-for="metric in dataset.metrics" :key="metric.id" class="panel" :class="{ selected: result.rows.length && trendMetricId === metric.id }">
+            <dt>
+              <button v-if="result.rows.length" type="button" :aria-label="'查看' + metric.name + '趋势'"
+                :aria-pressed="trendMetricId === metric.id" @click="trendMetricId = metric.id">
+                {{ metric.name }}<ConsoleIcon name="trend" />
+              </button>
+              <template v-else>{{ metric.name }}</template>
+            </dt>
             <dd :class="{ negative: Number(result.totals?.[metric.id]) < 0 }">{{ display(metric, result.totals?.[metric.id]) }}</dd>
           </div>
         </dl>
@@ -212,3 +252,16 @@ function display(metric: Metric, value?: string | number | null) {
     </template>
   </section>
 </template>
+
+<style scoped>
+.metric-notice, .ranges { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ranges { margin-left: auto; min-height: 37px; color: var(--muted); font-size: 13px; }
+.ranges button { border: 0; background: transparent; color: var(--accent); padding: 4px 0; }
+.ranges button:hover { text-decoration: underline; }
+.filter-pending { width: 100%; color: var(--accent-dark); margin: 0; }
+.metric-table tbody tr:hover { background: #f6faff; }
+@media(max-width:580px) {
+  .metric-filters label:has(select), .ranges { grid-column: 1 / -1; }
+  .ranges { width: 100%; justify-content: space-between; gap: 4px; min-height: 30px; }
+}
+</style>

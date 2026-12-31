@@ -1,0 +1,160 @@
+openapi: 3.1.0
+info:
+  title: 数据中台告警
+  version: 1.0.0
+paths:
+  /api/v1/alerts:
+    get:
+      operationId: listAlerts
+      summary: 查看空间告警和最近一次成功巡检时间
+      description: 仅限当前空间的个人运维账号，接入告警还需同时具备 retail 空间的权限管理和发布管理权限。
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - in: query
+          name: status
+          schema: { type: string, enum: [ALL, OPEN, ACKNOWLEDGED, RESOLVED], default: ALL }
+        - in: query
+          name: before
+          description: 仅返回编号小于此值的事件。首屏省略，再次请求使用上页 nextBefore。
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: 按事件编号倒序，每页最多 25 条。计数覆盖整个可见范围。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AlertPage' }
+        '400': { description: 缺少必填参数、状态或游标无效 }
+        '401': { description: 未登录 }
+        '403': { description: 无此空间运维权限或使用了服务账号 }
+  /api/v1/alerts/{id}/acknowledge:
+    post:
+      operationId: acknowledgeAlert
+      summary: 确认并留存处理说明，继续巡检至自动恢复
+      security: [{ bearerJwt: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note:
+                  type: string
+                  description: 非空处理说明，请勿填写密钥或敏感信息。服务端去除首尾空白。
+                  minLength: 1
+                  maxLength: 280
+      responses:
+        '200':
+          description: 已记录首次确认。同一人员以同一说明重试也返回相同编号。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: integer, format: int64 }
+        '400': { description: 参数、编号或说明无效 }
+        '401': { description: 未登录 }
+        '403': { description: 无此空间运维权限或使用了服务账号 }
+        '404': { description: 事件不存在或不可见 }
+        '409': { description: 已恢复或与已有确认冲突 }
+webhooks:
+  alertTransition:
+    post:
+      operationId: receiveAlertTransition
+      description: 可选。仅向部署端配置的 HTTPS 接收服务发送。接收端使用 deliveryId 去重，成功请返回任意 2xx。
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [deliveryId, incidentId, workspaceId, kind, transition, referenceId, occurredAt]
+              properties:
+                deliveryId: { type: string, format: uuid }
+                incidentId: { type: integer, format: int64 }
+                workspaceId: { type: string }
+                kind: { $ref: '#/components/schemas/AlertKind' }
+                transition: { type: string, enum: [OPENED, RESOLVED] }
+                referenceId: { type: integer, format: int64, description: 发生转换时的异常批次、版本或任务编号 }
+                occurredAt: { type: string, format: date-time }
+      responses:
+        '2XX': { description: 已接收或此前已接收的重复事件 }
+        default: { description: 本次投递失败 }
+components:
+  securitySchemes:
+    bearerJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorkspaceId:
+      in: query
+      name: workspaceId
+      required: true
+      schema: { type: string }
+      example: retail
+  schemas:
+    AlertKind:
+      type: string
+      enum: [PIPELINE_FAILED, SOURCE_LAG, RELEASE_PINNED, INTAKE_FAILED, INTAKE_STALLED]
+    AlertDelivery:
+      type: string
+      enum: [SKIPPED, PENDING, SENT, FAILED]
+    AlertIncident:
+      type: object
+      required: [id, kind, label, referenceId, diagnosticCode, dataAsOf, openedAt, acknowledgedAt, acknowledgedBy, note, resolvedAt, openingDelivery, recoveryDelivery]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { $ref: '#/components/schemas/AlertKind' }
+        label: { type: string }
+        referenceId: { type: integer, format: int64, description: 最新一次观察到的异常批次、版本或任务编号 }
+        diagnosticCode: { type: [string, 'null'] }
+        dataAsOf: { type: [string, 'null'], format: date-time }
+        openedAt: { type: string, format: date-time }
+        acknowledgedAt: { type: [string, 'null'], format: date-time }
+        acknowledgedBy: { type: [string, 'null'] }
+        note: { type: [string, 'null'] }
+        resolvedAt: { type: [string, 'null'], format: date-time }
+        openingDelivery: { $ref: '#/components/schemas/AlertDelivery' }
+        recoveryDelivery:
+          anyOf:
+            - $ref: '#/components/schemas/AlertDelivery'
+            - type: 'null'
+    AlertPage:
+      type: object
+      required: [totals, incidents, nextBefore, webhookEnabled, pipelineScanAt, intakeScanAt, serverTime]
+      properties:
+        totals:
+          type: object
+          required: [openCount, acknowledgedCount, resolvedCount]
+          properties:
+            openCount: { type: integer, format: int64, minimum: 0 }
+            acknowledgedCount: { type: integer, format: int64, minimum: 0 }
+            resolvedCount: { type: integer, format: int64, minimum: 0 }
+        incidents:
+          type: array
+          maxItems: 25
+          items: { $ref: '#/components/schemas/AlertIncident' }
+        nextBefore: { type: [integer, 'null'], format: int64 }
+        webhookEnabled: { type: boolean }
+        pipelineScanAt: { type: [string, 'null'], format: date-time }
+        intakeScanAt:
+          type: [string, 'null']
+          format: date-time
+          description: 无接入权限或尚未完成首次巡检时为空。
+        serverTime: { type: string, format: date-time }

@@ -37,7 +37,7 @@ class IntakeProfiles {
     record Profile(String id, String name, String host, int port, String database, String schema,
                    String user, String passwordEnv, Map<String, Table> tables) {
         void validate() {
-            if (!id.matches("[a-z][a-z0-9_-]{0,62}") || name.isBlank() || !host.matches("[A-Za-z0-9.-]+")
+            if (id.equals("csv-upload") || !id.matches("[a-z][a-z0-9_-]{0,62}") || name.isBlank() || !host.matches("[A-Za-z0-9.-]+")
                     || port < 1 || port > 65535 || !database.matches("[A-Za-z0-9_-]+") || !schema.matches(IDENTIFIER)
                     || user.isBlank() || user.chars().anyMatch(Character::isISOControl)
                     || !passwordEnv.matches("[A-Z][A-Z0-9_]*") || tables.isEmpty()) {
@@ -87,6 +87,9 @@ class IntakeProfiles {
             String password = System.getenv(passwordEnv);
             if (password == null || password.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
             String url = "jdbc:postgresql://" + host + ":" + port + "/" + database + "?connectTimeout=4&socketTimeout=6";
+            if ("1".equals(System.getenv("PLATFORM_LIVE"))) {
+                url += "&sslmode=verify-full&sslrootcert=/etc/platform/source-ca.crt";
+            }
             var result = new LinkedHashMap<String, List<Column>>();
             try (var source = DriverManager.getConnection(url, user, password)) {
                 source.setReadOnly(true);

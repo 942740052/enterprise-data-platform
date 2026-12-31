@@ -1,5 +1,8 @@
 """Read allowlisted PostgreSQL columns into independent staging snapshots."""
 from hashlib import sha256
+import csv
+import io
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -63,6 +66,8 @@ def check_access(platform, job_id):
     """, (job_id,)).fetchone()
     if not row or not row[1]:
         raise InputRejected("ACCESS_REVOKED", "Operator is no longer authorized")
+    if row[3] == "csv-upload":
+        return {"id": "csv-upload", "digest": row[4]}
     if not row[0]:
         raise InputRejected("DISABLED", "Connection was disabled")
     if not row[2]:
@@ -70,8 +75,75 @@ def check_access(platform, job_id):
     return load_profile(row[3], row[4])
 
 
+def cell_type(value):
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]{0,37})(?:\.[0-9]{1,18})?", value):
+        return "numeric"
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        try:
+            date.fromisoformat(value)
+            return "date"
+        except ValueError:
+            pass
+    return "text"
+
+
+def upload_snapshot(platform, warehouse, job_id, mapping, key, profile):
+    saved = platform.execute("SELECT content FROM pending_upload WHERE job_id=%s", (job_id,)).fetchone()
+    if not saved or sha256(saved[0]).hexdigest() != profile["digest"]:
+        raise InputRejected("CSV_INVALID", "Missing or changed file")
+    invalid = InputRejected("CSV_INVALID", "Invalid encoding, columns or row count")
+    try:
+        with io.TextIOWrapper(io.BytesIO(saved[0]), encoding="utf-8-sig", newline="") as stream:
+            def records():
+                stream.seek(0)
+                header = next(csv.reader(stream, strict=True, skipinitialspace=True))
+                keys = [k.strip() for k in header]
+                rows = csv.reader(stream, strict=True)
+                if len(keys) != len(mapping) or any(mapping.get(k) != f"column_{i+1}" for i,k in enumerate(keys)):
+                    raise invalid
+                for row in rows:
+                    if not row:
+                        continue
+                    if len(row) != len(keys) or any("\0" in val for val in row):
+                        raise invalid
+                    yield row
+
+            kinds = [None] * len(mapping)
+            count = 0
+            for row in records():
+                count += 1
+                if count > 100000:
+                    raise invalid
+                for i, value in enumerate(row):
+                    if value and kinds[i] != "text":
+                        kind = cell_type(value)
+                        kinds[i] = kind if kinds[i] in (None, kind) else "text"
+            if count == 0:
+                raise invalid
+            target = sql.Identifier("intake_stage", "snapshot_" + key.hex)
+            columns = sql.SQL(", ").join(sql.SQL("{} {}").format(sql.Identifier(f"column_{i+1}"),
+                                          sql.SQL(kind or "text")) for i,kind in enumerate(kinds))
+            with warehouse.transaction(), warehouse.cursor() as dst:
+                dst.execute("SET LOCAL statement_timeout='35s'")
+                dst.execute(sql.SQL("CREATE TABLE {} ({})").format(target, columns))
+                with dst.copy(sql.SQL("COPY {} FROM STDIN").format(target)) as out:
+                    for row in records():
+                        out.write_row([v or None for v in row])
+                if dst.rowcount != count:
+                    raise invalid
+                dst.execute(sql.SQL("GRANT SELECT ON {} TO warehouse_reader").format(target))
+                dst.execute("INSERT INTO intake_stage.receipt VALUES (%s,%s)", (key, count))
+                if check_access(platform, job_id) != profile:
+                    raise invalid
+            return count
+    except (csv.Error, UnicodeError, StopIteration, RuntimeError):
+        raise invalid from None
+
+
 def snapshot(platform, warehouse, job_id, table, mapping, key):
     profile = check_access(platform, job_id)
+    if profile["id"] == "csv-upload":
+        return upload_snapshot(platform, warehouse, job_id, mapping, key, profile)
     spec = profile["tables"].get(table)
     if not spec or not isinstance(mapping, dict) or not mapping or any(
             field not in spec["columns"] or not isinstance(name, str)
@@ -87,8 +159,11 @@ def snapshot(platform, warehouse, job_id, table, mapping, key):
         sql.SQL("{} {}").format(sql.Identifier(target), sql.SQL(spec["columns"][field]))
         for field, target in mapping.items())
     target = sql.Identifier("intake_stage", "snapshot_" + key.hex)
+    tls = ({"sslmode": "verify-full", "sslrootcert": "/etc/platform/source-ca.crt"}
+           if os.getenv("PLATFORM_LIVE") == "1" else {})
     with psycopg.connect(host=profile["host"], port=profile["port"], dbname=profile["database"],
                           user=profile["user"], password=password, connect_timeout=5,
+                          **tls,
                           options="-c default_transaction_read_only=on -c statement_timeout=30000 "
                                   "-c timezone=UTC -c datestyle=ISO", client_encoding="UTF8") as source:
         with warehouse.transaction(), source.cursor() as src, warehouse.cursor() as dst:
@@ -108,6 +183,7 @@ def snapshot(platform, warehouse, job_id, table, mapping, key):
                     outgoing.write(block)
             if src.rowcount < 0 or dst.rowcount != src.rowcount:
                 raise InputRejected("COPY_FAILED", "Row count mismatch")
+            dst.execute(sql.SQL("GRANT SELECT ON {} TO warehouse_reader").format(target))
             dst.execute("INSERT INTO intake_stage.receipt VALUES (%s,%s)", (key, src.rowcount))
             # A pause, revocation or configuration change during streaming rolls back both writes.
             if profile_hash(check_access(platform, job_id)) != profile_hash(profile):

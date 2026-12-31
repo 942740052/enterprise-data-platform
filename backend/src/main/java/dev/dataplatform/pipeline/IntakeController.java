@@ -5,6 +5,14 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +26,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @RequestMapping("/api/v1/intake")
@@ -143,6 +152,7 @@ class IntakeController {
         long actor = writer(jwt);
         if (input.enabled() == null) throw badRequest();
         Binding binding = lockConnection(input.connectionId());
+        if (binding.profile().equals("csv-upload")) throw conflict();
         if (input.enabled()) profiles.bound(binding.profile(), binding.profileHash()).catalog();
         if (!input.enabled()) {
             db.sql("""
@@ -156,6 +166,65 @@ class IntakeController {
                 WHERE id=:id RETURNING id,name,profile,enabled
                 """).param("actor", actor).param("id", input.connectionId()).param("enabled", input.enabled())
                 .query(Source.class).single();
+    }
+
+    private static Map<String,String> header(byte[] file) {
+        int end = 0;
+        while (end < file.length && file[end] != 10 && end < 16384) end++;
+        if (end == file.length || end == 16384) throw badRequest();
+        String line;
+        try {
+            line = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(file, 0, end)).toString()
+                    .replaceFirst("^\\uFEFF", "").stripTrailing();
+        } catch (CharacterCodingException invalid) {
+            throw badRequest();
+        }
+        var result = new LinkedHashMap<String,String>();
+        for (String raw : line.split(",", -1)) {
+            String field = raw.strip();
+            if (field.length() >= 2 && field.startsWith("\"") && field.endsWith("\""))
+                field = field.substring(1, field.length()-1).strip();
+            if (field.isBlank() || field.length() > 80 || field.contains("\"") || result.size() >= 64
+                    || field.chars().anyMatch(Character::isISOControl)
+                    || result.put(field, "column_" + (result.size()+1)) != null) throw badRequest();
+        }
+        return result;
+    }
+
+    @PostMapping(value = "/files", consumes = "multipart/form-data")
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String,Long> upload(@AuthenticationPrincipal Jwt jwt, @RequestParam String name,
+            @RequestParam UUID requestKey, @RequestParam MultipartFile file) throws IOException, NoSuchAlgorithmException {
+        long actor = writer(jwt);
+        String label = name(name);
+        if (label.length() > 39) throw badRequest();
+        if (file.isEmpty() || file.getSize() > 8388608) throw badRequest();
+        byte[] body = file.getBytes();
+        var columns = header(body);
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body));
+        db.sql("SELECT id FROM principal WHERE id=:id FOR UPDATE").param("id", actor).query(Long.class).single();
+        var previous = db.sql("""
+                SELECT j.id FROM intake_job j JOIN intake_file f ON f.job_id=j.id
+                WHERE j.request_key=:key AND j.actor=:actor AND f.sha256=:digest AND f.label=:label
+                """).param("key", requestKey).param("actor", actor).param("digest", digest).param("label", label)
+                .query(Long.class).optional();
+        if (previous.isPresent()) return Map.of("id", previous.get());
+        long connection = db.sql("""
+                INSERT INTO intake_connection(name,profile,profile_hash,enabled,actor)
+                VALUES (:name,'csv-upload',:hash,false,:actor) ON CONFLICT DO NOTHING RETURNING id
+                """).param("name", label + " · " + requestKey.toString().substring(0,8))
+                .param("hash", digest).param("actor", actor).query(Long.class).optional()
+                .orElseThrow(IntakeController::conflict);
+        long job = db.sql("""
+                INSERT INTO intake_job(connection_id,actor,source_table,mapping,request_key)
+                VALUES (:id,:actor,'upload',CAST(:mapping AS jsonb),:key)
+                ON CONFLICT DO NOTHING RETURNING id
+                """).param("id", connection).param("actor", actor).param("key", requestKey)
+                .param("mapping", json.writeValueAsString(columns)).query(Long.class).optional()
+                .orElseThrow(IntakeController::conflict);
+        db.sql("INSERT INTO intake_file(job_id,label,sha256,content) VALUES (:id,:label,:hash,:body)")
+                .param("id", job).param("label", label).param("hash", digest).param("body", body).update();
+        return Map.of("id", job);
     }
 
     @PostMapping("/jobs")
